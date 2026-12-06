@@ -5,12 +5,55 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
+import jakarta.ws.rs.core.Response;
+
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
+import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
+import org.keycloak.broker.provider.BrokeredIdentityContext;
+import org.keycloak.events.EventBuilder;
+import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.AuthenticationExecutionModel;
+import org.keycloak.models.IdentityProviderModel;
+import org.keycloak.services.managers.BruteForceProtector;
+import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.common.Profile;
+import org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser;
 import org.keycloak.models.FederatedIdentityModel;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.UserProvider;
+import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.sessions.AuthenticationSessionModel;
 
 class IdpDiscoveryAuthenticatorTest {
+
+    @BeforeAll
+    static void configureProfile() {
+        if (Profile.getInstance() == null) {
+            Profile.configure();
+        }
+    }
 
     @Test
     void continuesWhenUserHasNoLinkedIdentityProviders() {
@@ -73,5 +116,206 @@ class IdpDiscoveryAuthenticatorTest {
     void leavesAnOrdinaryPreSetUserAlone() {
         assertFalse(IdpDiscoveryAuthenticator.isResetPasswordUser(null));
         assertFalse(IdpDiscoveryAuthenticator.isResetPasswordUser("false"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private final BiConsumer<AuthenticationFlowContext, String> redirect = mock(BiConsumer.class);
+
+    private final AuthenticationFlowContext context = mock(AuthenticationFlowContext.class);
+    private final AuthenticationSessionModel authSession = mock(AuthenticationSessionModel.class);
+    private final KeycloakSession session = mock(KeycloakSession.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+    private final UserProvider users = mock(UserProvider.class);
+    private final RealmModel realm = mock(RealmModel.class);
+    private final UserModel user = mock(UserModel.class);
+
+    private IdpDiscoveryAuthenticator authenticatorWithHint(String hint, boolean userIsUsable,
+            FederatedIdentityModel... identities) {
+        when(context.getAuthenticationSession()).thenReturn(authSession);
+        when(context.getSession()).thenReturn(session);
+        when(context.getRealm()).thenReturn(realm);
+        when(context.getUser()).thenReturn(user);
+        when(session.users()).thenReturn(users);
+        when(realm.isLoginWithEmailAllowed()).thenReturn(true);
+        when(user.isEnabled()).thenReturn(true);
+        if (hint != null && userIsUsable) {
+            when(users.getUserByEmail(realm, hint.trim())).thenReturn(user);
+        }
+        when(users.getFederatedIdentitiesStream(realm, user)).thenAnswer(call -> Stream.of(identities));
+        when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn(hint);
+        IdpDiscoveryAuthenticator authenticator = spy(new IdpDiscoveryAuthenticator(session, redirect));
+        doReturn(userIsUsable).when(authenticator).validateUser(any(), any());
+        return authenticator;
+    }
+
+    @Test
+    void aHintForAUserWithNoLinkedProviderGoesOnToTheNextStep() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(" person@example.test ", true);
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(authenticator).validateUser(any(), org.mockito.ArgumentMatchers.argThat(
+                data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aHintForAUserWithOneLinkedProviderRedirectsToIt() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "google");
+        verify(context, never()).success(any(String.class));
+    }
+
+    @Test
+    void aHintForAUserWithSeveralLinkedProvidersGoesOnToTheNextStep() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void anUnknownOrDisabledUserLeavesTheUsernameFormToShow() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", false);
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void anUnknownUserGetsTheUsernameFormWithTheHintFilledInAndNoError() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", false);
+        when(context.getUser()).thenReturn(null);
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        Response usernameForm = mock(Response.class);
+        when(form.createLoginUsername()).thenReturn(usernameForm);
+        when(context.form()).thenReturn(form);
+
+        authenticator.authenticate(context);
+
+        verify(context).challenge(usernameForm);
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(form, never()).setError(anyString(), any(Object[].class));
+        verify(context, never()).failureChallenge(any(), any());
+        verify(context, never()).failure(any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aDisabledUserGetsTheUsernameFormWithoutValidation() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true);
+        when(user.isEnabled()).thenReturn(false);
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aBruteForceLockedUserIsNotLetThroughByTheHint() {
+        IdpDiscoveryAuthenticator authenticator = new IdpDiscoveryAuthenticator(session, redirect);
+        when(context.getAuthenticationSession()).thenReturn(authSession);
+        when(context.getSession()).thenReturn(session);
+        when(context.getRealm()).thenReturn(realm);
+        when(session.users()).thenReturn(users);
+        when(realm.isLoginWithEmailAllowed()).thenReturn(true);
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        when(user.isEnabled()).thenReturn(true);
+        when(users.getUserByEmail(realm, "person@example.test")).thenReturn(user);
+        when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn("person@example.test");
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(protector.isTemporarilyDisabled(session, realm, user)).thenReturn(true);
+        when(protector.isPermanentlyLockedOut(session, realm, user)).thenReturn(true);
+        when(context.getProtector()).thenReturn(protector);
+        AuthenticationExecutionModel execution = mock(AuthenticationExecutionModel.class);
+        when(execution.getId()).thenReturn("execution-id");
+        when(context.getExecution()).thenReturn(execution);
+        when(context.getEvent()).thenReturn(mock(EventBuilder.class, RETURNS_SELF));
+        when(context.form()).thenReturn(mock(LoginFormsProvider.class, RETURNS_SELF));
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(context, never()).setUser(any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aHintIsOnlyTriedOnce() {
+        when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn("person@example.test");
+
+        assertEquals("person@example.test", IdpDiscoveryAuthenticator.takeLoginHint(authSession));
+        verify(authSession).setClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE, "true");
+
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
+        assertNull(IdpDiscoveryAuthenticator.takeLoginHint(authSession));
+    }
+
+    @Test
+    void anAbsentOrBlankHintIsIgnored() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true);
+        assertFalse(authenticator.tryLoginHint(context));
+
+        when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn("  ");
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(authenticator, never()).validateUser(any(), any());
+    }
+
+    @Test
+    void aUserAlreadySetByTheFlowIsNeverReplacedByTheHint() {
+        // The pre-set user branch of authenticate() runs before the hint is looked at, so a
+        // re-authentication keeps the loop guard and the hint is not consulted.
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("other@example.test", true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+        when(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN)).thenReturn(null);
+        // The only linked provider is the one that just brokered this user in.
+        SerializedBrokeredIdentityContext brokered = mock(SerializedBrokeredIdentityContext.class);
+        BrokeredIdentityContext deserialized = mock(BrokeredIdentityContext.class);
+        IdentityProviderModel idpConfig = new IdentityProviderModel();
+        idpConfig.setAlias("google");
+        when(brokered.deserialize(session, authSession)).thenReturn(deserialized);
+        when(deserialized.getIdpConfig()).thenReturn(idpConfig);
+
+        try (MockedStatic<SerializedBrokeredIdentityContext> serialized =
+                mockStatic(SerializedBrokeredIdentityContext.class)) {
+            serialized.when(() -> SerializedBrokeredIdentityContext.readFromAuthenticationSession(
+                    authSession, AbstractIdpAuthenticator.BROKERED_CONTEXT_NOTE)).thenReturn(brokered);
+
+            authenticator.authenticate(context);
+        }
+
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect, never()).accept(any(), anyString());
+        verify(context).success();
+    }
+
+    @Test
+    void aUserChosenOnTheForgotPasswordScreenIsClearedBeforeTheHintIsTried() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true);
+        when(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN)).thenReturn("true");
+        when(context.getUser()).thenReturn(null, user);
+
+        authenticator.authenticate(context);
+
+        verify(context).clearUser();
+        verify(authSession).removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
+        verify(authenticator).tryLoginHint(context);
+        verify(context).success(PasswordCredentialModel.TYPE);
     }
 }
