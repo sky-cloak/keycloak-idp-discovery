@@ -22,6 +22,7 @@ import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.services.managers.AuthenticationManager;
@@ -39,7 +40,11 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     private static final IdpRedirector IDP_REDIRECTOR = new IdpRedirector();
 
-    /** Auth note set once the login hint of this authentication session has been tried. */
+    /**
+     * Client note set once the login hint of this authentication session has been tried. It is a
+     * client note, not an auth note, because Keycloak clears auth notes when the flow is restarted
+     * and the hint would then be replayed.
+     */
     static final String LOGIN_HINT_TRIED_NOTE = "idp-discovery.login-hint-tried";
 
     private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
@@ -82,14 +87,19 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     /**
      * Treats a {@code login_hint} on the first request as the submitted username. It goes
      * through the same {@code validateUser} as the form, so brute-force and enabled-user
-     * checks apply. A hint that does not resolve to a usable user leaves the flow to show the
-     * username form with the hint filled in, replacing the error the validation prepared.
+     * checks apply. An unknown or disabled user is detected before the validation runs, so no
+     * error is prepared for the form: the flow shows the username form with the hint filled in.
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
     boolean tryLoginHint(AuthenticationFlowContext context) {
         String loginHint = takeLoginHint(context.getAuthenticationSession());
         if (loginHint == null) {
+            return false;
+        }
+
+        UserModel hinted = findHintedUser(context, loginHint);
+        if (hinted == null || !hinted.isEnabled()) {
             return false;
         }
 
@@ -103,16 +113,27 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         return true;
     }
 
+    /** Looks the hint up as an email address (when the realm allows it) and then as a username. */
+    private static UserModel findHintedUser(AuthenticationFlowContext context, String loginHint) {
+        RealmModel realm = context.getRealm();
+        UserProvider users = context.getSession().users();
+        UserModel user = null;
+        if (realm.isLoginWithEmailAllowed() && loginHint.indexOf('@') >= 0) {
+            user = users.getUserByEmail(realm, loginHint);
+        }
+        return user != null ? user : users.getUserByUsername(realm, loginHint);
+    }
+
     /**
      * Returns the trimmed login hint the first time it is asked for in an authentication
      * session, and null afterwards, so that going back to this step never replays it.
      */
     static String takeLoginHint(AuthenticationSessionModel authSession) {
         String loginHint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM);
-        if (loginHint == null || loginHint.isBlank() || authSession.getAuthNote(LOGIN_HINT_TRIED_NOTE) != null) {
+        if (loginHint == null || loginHint.isBlank() || authSession.getClientNote(LOGIN_HINT_TRIED_NOTE) != null) {
             return null;
         }
-        authSession.setAuthNote(LOGIN_HINT_TRIED_NOTE, "true");
+        authSession.setClientNote(LOGIN_HINT_TRIED_NOTE, "true");
         authSession.removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
         return loginHint.trim();
     }

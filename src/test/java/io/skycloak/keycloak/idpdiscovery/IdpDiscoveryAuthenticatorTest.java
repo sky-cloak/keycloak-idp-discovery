@@ -7,7 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -18,7 +21,17 @@ import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
+import jakarta.ws.rs.core.Response;
+
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
+import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
+import org.keycloak.broker.provider.BrokeredIdentityContext;
+import org.keycloak.events.EventBuilder;
+import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.IdentityProviderModel;
+import org.keycloak.services.managers.BruteForceProtector;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser;
 import org.keycloak.models.FederatedIdentityModel;
@@ -100,7 +113,7 @@ class IdpDiscoveryAuthenticatorTest {
 
     private final AuthenticationFlowContext context = mock(AuthenticationFlowContext.class);
     private final AuthenticationSessionModel authSession = mock(AuthenticationSessionModel.class);
-    private final KeycloakSession session = mock(KeycloakSession.class);
+    private final KeycloakSession session = mock(KeycloakSession.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
     private final UserProvider users = mock(UserProvider.class);
     private final RealmModel realm = mock(RealmModel.class);
     private final UserModel user = mock(UserModel.class);
@@ -112,6 +125,11 @@ class IdpDiscoveryAuthenticatorTest {
         when(context.getRealm()).thenReturn(realm);
         when(context.getUser()).thenReturn(user);
         when(session.users()).thenReturn(users);
+        when(realm.isLoginWithEmailAllowed()).thenReturn(true);
+        when(user.isEnabled()).thenReturn(true);
+        if (hint != null && userIsUsable) {
+            when(users.getUserByEmail(realm, hint.trim())).thenReturn(user);
+        }
         when(users.getFederatedIdentitiesStream(realm, user)).thenAnswer(call -> Stream.of(identities));
         when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn(hint);
         IdpDiscoveryAuthenticator authenticator = spy(new IdpDiscoveryAuthenticator(session, redirect));
@@ -160,6 +178,65 @@ class IdpDiscoveryAuthenticatorTest {
 
         assertFalse(authenticator.tryLoginHint(context));
 
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void anUnknownUserGetsTheUsernameFormWithTheHintFilledInAndNoError() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", false);
+        when(context.getUser()).thenReturn(null);
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        Response usernameForm = mock(Response.class);
+        when(form.createLoginUsername()).thenReturn(usernameForm);
+        when(context.form()).thenReturn(form);
+
+        authenticator.authenticate(context);
+
+        verify(context).challenge(usernameForm);
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(form, never()).setError(anyString(), any(Object[].class));
+        verify(context, never()).failureChallenge(any(), any());
+        verify(context, never()).failure(any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aDisabledUserGetsTheUsernameFormWithoutValidation() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true);
+        when(user.isEnabled()).thenReturn(false);
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aBruteForceLockedUserIsNotLetThroughByTheHint() {
+        IdpDiscoveryAuthenticator authenticator = new IdpDiscoveryAuthenticator(session, redirect);
+        when(context.getAuthenticationSession()).thenReturn(authSession);
+        when(context.getSession()).thenReturn(session);
+        when(context.getRealm()).thenReturn(realm);
+        when(session.users()).thenReturn(users);
+        when(realm.isLoginWithEmailAllowed()).thenReturn(true);
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        when(user.isEnabled()).thenReturn(true);
+        when(users.getUserByEmail(realm, "person@example.test")).thenReturn(user);
+        when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn("person@example.test");
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(protector.isTemporarilyDisabled(session, realm, user)).thenReturn(true);
+        when(protector.isPermanentlyLockedOut(session, realm, user)).thenReturn(true);
+        when(context.getProtector()).thenReturn(protector);
+        when(context.getEvent()).thenReturn(mock(EventBuilder.class, RETURNS_SELF));
+        when(context.form()).thenReturn(mock(LoginFormsProvider.class, RETURNS_SELF));
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(context, never()).setUser(any());
         verify(context, never()).success(any(String.class));
         verify(redirect, never()).accept(any(), anyString());
     }
@@ -169,9 +246,9 @@ class IdpDiscoveryAuthenticatorTest {
         when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn("person@example.test");
 
         assertEquals("person@example.test", IdpDiscoveryAuthenticator.takeLoginHint(authSession));
-        verify(authSession).setAuthNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE, "true");
+        verify(authSession).setClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE, "true");
 
-        when(authSession.getAuthNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
         assertNull(IdpDiscoveryAuthenticator.takeLoginHint(authSession));
     }
 
@@ -193,11 +270,26 @@ class IdpDiscoveryAuthenticatorTest {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("other@example.test", true,
                 new FederatedIdentityModel("google", "external-id", "person@example.test"));
         when(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN)).thenReturn(null);
+        // The only linked provider is the one that just brokered this user in.
+        SerializedBrokeredIdentityContext brokered = mock(SerializedBrokeredIdentityContext.class);
+        BrokeredIdentityContext deserialized = mock(BrokeredIdentityContext.class);
+        IdentityProviderModel idpConfig = new IdentityProviderModel();
+        idpConfig.setAlias("google");
+        when(brokered.deserialize(session, authSession)).thenReturn(deserialized);
+        when(deserialized.getIdpConfig()).thenReturn(idpConfig);
 
-        authenticator.authenticate(context);
+        try (MockedStatic<SerializedBrokeredIdentityContext> serialized =
+                mockStatic(SerializedBrokeredIdentityContext.class)) {
+            serialized.when(() -> SerializedBrokeredIdentityContext.readFromAuthenticationSession(
+                    authSession, AbstractIdpAuthenticator.BROKERED_CONTEXT_NOTE)).thenReturn(brokered);
+
+            authenticator.authenticate(context);
+        }
 
         verify(authenticator, never()).validateUser(any(), any());
         verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect, never()).accept(any(), anyString());
+        verify(context).success();
     }
 
     @Test
