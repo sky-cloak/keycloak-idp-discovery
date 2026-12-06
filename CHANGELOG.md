@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.5.0] - 2026-12-06
+
+- **Login hint:** a `login_hint` on the first request is now treated as the submitted username.
+  It goes through the stock user validation, so brute-force and disabled-user checks apply. A
+  known user is redirected to their one linked identity provider, or goes on to the next step
+  (password or passkey) when they have none or several. An unknown or disabled user gets the
+  username form with the hint filled in, not an error page. The hint is tried once per
+  authentication session, and a user already set by the flow (re-authentication, post-broker
+  login) is handled as before.
+
 ## [0.4.0] - 2026-11-23
 
 Rebuilt against Keycloak 26.8.2. No code changes; the Keycloak classes this extension builds on

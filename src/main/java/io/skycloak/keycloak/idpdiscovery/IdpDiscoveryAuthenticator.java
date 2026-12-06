@@ -1,8 +1,10 @@
 package io.skycloak.keycloak.idpdiscovery;
 
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
@@ -21,12 +23,15 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.services.messages.Messages;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 /**
  * The username-only half of a split browser flow, with a redirect for users
- * linked to exactly one external identity provider.
+ * linked to exactly one external identity provider. A {@code login_hint} on the
+ * first request is treated as the submitted username.
  */
 public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
@@ -34,8 +39,18 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     private static final IdpRedirector IDP_REDIRECTOR = new IdpRedirector();
 
+    /** Auth note set once the login hint of this authentication session has been tried. */
+    static final String LOGIN_HINT_TRIED_NOTE = "idp-discovery.login-hint-tried";
+
+    private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
+
     public IdpDiscoveryAuthenticator(KeycloakSession session) {
+        this(session, IDP_REDIRECTOR::redirectTo);
+    }
+
+    IdpDiscoveryAuthenticator(KeycloakSession session, BiConsumer<AuthenticationFlowContext, String> idpRedirect) {
         super(session);
+        this.idpRedirect = idpRedirect;
     }
 
     @Override
@@ -54,10 +69,52 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
+        if (tryLoginHint(context)) {
+            return;
+        }
+
         // UsernamePasswordForm supplies the stock login-hint, remember-me, and
         // conditional-passkey setup. challenge(...) below changes only its
         // rendered template to the stock username-only template.
         super.authenticate(context);
+    }
+
+    /**
+     * Treats a {@code login_hint} on the first request as the submitted username. It goes
+     * through the same {@code validateUser} as the form, so brute-force and enabled-user
+     * checks apply. A hint that does not resolve to a usable user leaves the flow to show the
+     * username form with the hint filled in, replacing the error the validation prepared.
+     *
+     * @return {@code true} when the hint resolved a user and the flow has been advanced
+     */
+    boolean tryLoginHint(AuthenticationFlowContext context) {
+        String loginHint = takeLoginHint(context.getAuthenticationSession());
+        if (loginHint == null) {
+            return false;
+        }
+
+        MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
+        formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
+        if (!validateUser(context, formData)) {
+            return false;
+        }
+
+        redirectOrContinue(context, true, null);
+        return true;
+    }
+
+    /**
+     * Returns the trimmed login hint the first time it is asked for in an authentication
+     * session, and null afterwards, so that going back to this step never replays it.
+     */
+    static String takeLoginHint(AuthenticationSessionModel authSession) {
+        String loginHint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM);
+        if (loginHint == null || loginHint.isBlank() || authSession.getAuthNote(LOGIN_HINT_TRIED_NOTE) != null) {
+            return null;
+        }
+        authSession.setAuthNote(LOGIN_HINT_TRIED_NOTE, "true");
+        authSession.removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        return loginHint.trim();
     }
 
     @Override
@@ -134,7 +191,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         LinkedIdentityProviderSelection selection = linkedIdentityProviderSelection(
                 context.getSession(), context.getRealm(), context.getUser(), excludedIdpAlias);
         if (selection.providerAlias() != null) {
-            IDP_REDIRECTOR.redirectTo(context, selection.providerAlias());
+            idpRedirect.accept(context, selection.providerAlias());
             return;
         }
         if (selection.ambiguous()) {
