@@ -31,6 +31,7 @@ import org.keycloak.authentication.authenticators.broker.util.SerializedBrokered
 import org.keycloak.broker.provider.BrokeredIdentityContext;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.services.managers.BruteForceProtector;
 import org.keycloak.authentication.AuthenticationFlowContext;
@@ -240,6 +241,9 @@ class IdpDiscoveryAuthenticatorTest {
         when(protector.isTemporarilyDisabled(session, realm, user)).thenReturn(true);
         when(protector.isPermanentlyLockedOut(session, realm, user)).thenReturn(true);
         when(context.getProtector()).thenReturn(protector);
+        AuthenticationExecutionModel execution = mock(AuthenticationExecutionModel.class);
+        when(execution.getId()).thenReturn("execution-id");
+        when(context.getExecution()).thenReturn(execution);
         when(context.getEvent()).thenReturn(mock(EventBuilder.class, RETURNS_SELF));
         when(context.form()).thenReturn(mock(LoginFormsProvider.class, RETURNS_SELF));
 
