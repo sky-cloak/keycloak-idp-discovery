@@ -23,6 +23,7 @@ import java.util.stream.Stream;
 
 import jakarta.ws.rs.core.Response;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
@@ -33,6 +34,7 @@ import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.services.managers.BruteForceProtector;
 import org.keycloak.authentication.AuthenticationFlowContext;
+import org.keycloak.common.Profile;
 import org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser;
 import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.KeycloakSession;
@@ -44,6 +46,13 @@ import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 class IdpDiscoveryAuthenticatorTest {
+
+    @BeforeAll
+    static void configureProfile() {
+        if (Profile.getInstance() == null) {
+            Profile.configure();
+        }
+    }
 
     @Test
     void continuesWhenUserHasNoLinkedIdentityProviders() {
