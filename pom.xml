@@ -6,7 +6,7 @@
 
     <groupId>io.skycloak.keycloak</groupId>
     <artifactId>keycloak-idp-discovery</artifactId>
-    <version>0.5.2</version>
+    <version>0.6.0</version>
     <packaging>jar</packaging>
 
     <name>Keycloak IdP Discovery</name>

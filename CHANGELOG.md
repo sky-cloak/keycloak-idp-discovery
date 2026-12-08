@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.6.0] - 2026-12-08
+
+- **Remembered provider:** a new event listener, `idp-discovery`, stores the identity provider of
+  each successful brokered login on the user (`idp-discovery.last-provider`). Add it to the realm's
+  event listeners to turn it on. A hinted user with several linked providers and no local password
+  or passkey is then sent to that provider, if it is still linked, instead of getting the username
+  form. It is tried once per authentication session: back on the username step (cancelled, failed),
+  the person gets the form and can pick another provider.
+- **Wrong account:** when the remembered provider, sent a hinted user's way by this extension, signs
+  in someone else, it is marked on the hinted user (`idp-discovery.wrong-account-provider`), and a
+  `prompt=login` request for that user is not sent back to it. The mark clears on the user's next
+  brokered login.
+- **Linked providers on the form:** when the username form is shown for a hinted user who must pick
+  a provider, the aliases of their linked providers are passed to the theme as the
+  `linkedIdentityProviders` form attribute, so it can list those first.
+- Both are off unless the realm has the `idp-discovery` event listener. With it on, a `login_hint`
+  reveals which providers a user is linked to and last used, the same kind of disclosure as the
+  existing redirect for a user with one linked provider.
+
 ## [0.5.2] - 2026-12-08
 
 - **Login hint over a re-authentication:** with a live session for one user, a request with
