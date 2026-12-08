@@ -611,4 +611,130 @@ class IdpDiscoveryAuthenticatorTest {
         verify(authenticator).tryLoginHint(context);
         verify(context).success(PasswordCredentialModel.TYPE);
     }
+
+    // Remembered provider: a hinted user with several linked providers and no local credential.
+
+    private IdpDiscoveryAuthenticator hintForUserWithGoogleAndGithubAndNoCredential(String lastProvider) {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("github", "github-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn(lastProvider);
+        return authenticator;
+    }
+
+    private void promptLogin() {
+        when(authSession.getClientNote(OIDCLoginProtocol.PROMPT_PARAM)).thenReturn(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
+    }
+
+    private void wrongAccountCameFrom(String alias) {
+        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE)).thenReturn(alias);
+    }
+
+    @Test
+    void aHintedUserIsSentToTheLinkedProviderTheyLastSignedInWith() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "github");
+        verify(context, never()).clearUser();
+        verify(context, never()).success(any(String.class));
+    }
+
+    @Test
+    void aRememberedProviderThatIsNoLongerLinkedIsIgnored() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("microsoft");
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(context).clearUser();
+    }
+
+    @Test
+    void withoutARememberedProviderTheFormListsTheUsersLinkedProviders() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential(null);
+        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+    }
+
+    @Test
+    void anUnknownUserGetsNoLinkedProviderList() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", false);
+        when(context.getUser()).thenReturn(null);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
+                IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
+    }
+
+    @Test
+    void promptLoginDoesNotResendToTheProviderThatReturnedTheWrongAccount() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        promptLogin();
+        wrongAccountCameFrom("google");
+        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
+    }
+
+    @Test
+    void promptLoginStillUsesARememberedProviderThatDidNotReturnTheWrongAccount() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        promptLogin();
+        wrongAccountCameFrom("github");
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "google");
+    }
+
+    @Test
+    void withoutPromptLoginAWrongAccountMarkDoesNotBlockTheRememberedProvider() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        wrongAccountCameFrom("google");
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "google");
+    }
+
+    @Test
+    void theRememberedProviderIsTriedOncePerAuthenticationSession() {
+        // Back on this step after the remembered provider (cancelled, failed, wrong account):
+        // the hint was already tried, so the person gets the username form to pick another.
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
+        when(context.getUser()).thenReturn(null);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+    }
+
+    @Test
+    void aRememberedProviderIsNotUsedForAUserWithAPassword() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        userHasLocalCredentials(true, false);
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(context).success(PasswordCredentialModel.TYPE);
+    }
 }

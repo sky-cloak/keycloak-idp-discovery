@@ -58,7 +58,22 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     static final String CHOOSE_PROVIDER_MESSAGE =
             "This account signs in with a linked provider. Choose one of the options below.";
 
+    /** User attribute holding the alias of the linked provider the user last signed in with. */
+    static final String LAST_PROVIDER_ATTRIBUTE = "idp-discovery.last-provider";
+
+    /**
+     * User attribute holding the alias of a provider that, sent this user's way by a login hint,
+     * signed someone else in. A {@code prompt=login} retry is not sent back to it.
+     */
+    static final String WRONG_ACCOUNT_PROVIDER_ATTRIBUTE = "idp-discovery.wrong-account-provider";
+
+    /** Form attribute listing the aliases of the hinted user's linked providers, for the theme. */
+    static final String LINKED_PROVIDERS_FORM_ATTRIBUTE = "linkedIdentityProviders";
+
     private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
+
+    /** Set when the hinted user must pick a provider, and listed on the form shown in this request. */
+    private List<String> hintedUserProviders;
 
     public IdpDiscoveryAuthenticator(KeycloakSession session) {
         this(session, IDP_REDIRECTOR::redirectTo);
@@ -133,12 +148,48 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         LinkedIdentityProviderSelection selection =
                 linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
         if (mustChooseAProvider(context.getUser(), selection)) {
+            List<String> linked = linkedAliases(context.getSession(), context.getRealm(), context.getUser());
+            String remembered = rememberedProvider(context, linked);
+            if (remembered != null) {
+                // Tried at most once per authentication session, like the hint itself: back on
+                // this step the hint is spent and the person gets the form to pick another.
+                idpRedirect.accept(context, remembered);
+                return true;
+            }
+            hintedUserProviders = linked;
             context.clearUser();
             return false;
         }
 
         advance(context, true, selection);
         return true;
+    }
+
+    /**
+     * The linked provider the flow user last signed in with, if it is still linked. Not offered on a
+     * {@code prompt=login} request when that provider is the one that last signed someone else in
+     * for this user's hint: a client that got the wrong account retries with {@code prompt=login},
+     * and sending it back would return the same wrong account.
+     */
+    private static String rememberedProvider(AuthenticationFlowContext context, List<String> linked) {
+        UserModel user = context.getUser();
+        String last = user.getFirstAttribute(LAST_PROVIDER_ATTRIBUTE);
+        if (last == null || !linked.contains(last)) {
+            return null;
+        }
+        String prompt = context.getAuthenticationSession().getClientNote(OIDCLoginProtocol.PROMPT_PARAM);
+        boolean promptLogin = prompt != null
+                && List.of(prompt.trim().split("\\s+")).contains(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
+        if (promptLogin && last.equals(user.getFirstAttribute(WRONG_ACCOUNT_PROVIDER_ATTRIBUTE))) {
+            return null;
+        }
+        return last;
+    }
+
+    private static List<String> linkedAliases(KeycloakSession session, RealmModel realm, UserModel user) {
+        try (Stream<FederatedIdentityModel> identities = session.users().getFederatedIdentitiesStream(realm, user)) {
+            return identities.map(FederatedIdentityModel::getIdentityProvider).toList();
+        }
     }
 
     /**
@@ -182,10 +233,13 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         return hinted == null || !hinted.getId().equals(current.getId());
     }
 
-    /** Looks the hint up as an email address (when the realm allows it) and then as a username. */
     private static UserModel findHintedUser(AuthenticationFlowContext context, String loginHint) {
-        RealmModel realm = context.getRealm();
-        UserProvider users = context.getSession().users();
+        return findHintedUser(context.getSession(), context.getRealm(), loginHint);
+    }
+
+    /** Looks the hint up as an email address (when the realm allows it) and then as a username. */
+    static UserModel findHintedUser(KeycloakSession session, RealmModel realm, String loginHint) {
+        UserProvider users = session.users();
         UserModel user = null;
         if (realm.isLoginWithEmailAllowed() && loginHint.indexOf('@') >= 0) {
             user = users.getUserByEmail(realm, loginHint);
@@ -244,6 +298,9 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     @Override
     protected Response challenge(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
+        if (hintedUserProviders != null) {
+            context.form().setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
+        }
         return usernameForm(context, formData, null);
     }
 

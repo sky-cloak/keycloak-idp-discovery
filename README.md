@@ -42,6 +42,16 @@ This extension does one thing, built for the split case:
   the signed-in user on the flow but the hint names someone else, the hint wins: that user is
   not sent to the signed-in user's provider.
 
+- **Remembers the last provider (optional).** With the `idp-discovery` event listener added to the
+  realm's event listeners, each successful brokered login stores its provider on the user. A hinted
+  user with several linked providers and no local credential is then sent to that provider, if it
+  is still linked, once per authentication session. A `prompt=login` request is not sent back to a
+  provider that last signed someone else in for that user's hint. Without the listener, nothing is
+  stored and nothing changes.
+- **Tells the theme which providers the user has.** When it shows the username form for such a
+  hinted user, it sets the `linkedIdentityProviders` form attribute to their linked aliases, so a
+  theme can show those first.
+
 No domain matching, no email-verification gating, no configuration surface. If it becomes
 necessary later, it can grow one, deliberately kept out of the first version.
 
@@ -69,6 +79,9 @@ In your realm's browser flow, find the execution using `auth-username-form` (the
 step) and swap its provider for **IdP Discovery**, keeping it at the same requirement
 (`REQUIRED`, typically) and the same position. No other changes to the flow are needed: password,
 passkey, and second-factor steps after it are untouched.
+
+To remember each user's last provider, add `idp-discovery` to the realm's event listeners (Realm
+settings, Events, Event listeners). It does not need user events to be saved.
 
 ## Keycloak compatibility
 
