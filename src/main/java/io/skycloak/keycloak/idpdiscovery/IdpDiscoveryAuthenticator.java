@@ -12,6 +12,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.WebAuthnConstants;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
+import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginConstants;
 import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
 import org.keycloak.authentication.authenticators.browser.IdentityProviderAuthenticator;
 import org.keycloak.authentication.authenticators.browser.UsernamePasswordForm;
@@ -73,15 +74,23 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         clearUserIfComingFromResetPassword(context);
 
         if (context.getUser() != null) {
-            // A pre-set context user here almost always means we're continuing right
-            // after that same user brokered in via an IdP (post-broker-login, or a
-            // step-up re-auth in the same session). Redirecting straight back to it
-            // would loop. Stock UsernameForm.authenticate() guards this exact case by
-            // filtering the just-used IdP (BROKERED_CONTEXT_NOTE) out of the user's
-            // linked-broker set before deciding whether to short-circuit; mirror that
-            // here before picking a redirect target.
-            redirectOrContinue(context, false, brokeredIdpAlias(context));
-            return;
+            String brokeredIdpAlias = brokeredIdpAlias(context);
+            if (brokeredIdpAlias == null && !isPostBrokerLogin(context) && hintNamesAnotherUser(context)) {
+                // The cookie step set the SSO session's user (prompt=login, max_age or
+                // step-up), but the hint names someone else: that user's provider is the
+                // wrong place to send this person. Drop it and treat the hint as typed.
+                context.clearUser();
+            } else {
+                // A pre-set context user here almost always means we're continuing right
+                // after that same user brokered in via an IdP (post-broker-login, or a
+                // step-up re-auth in the same session). Redirecting straight back to it
+                // would loop. Stock UsernameForm.authenticate() guards this exact case by
+                // filtering the just-used IdP (BROKERED_CONTEXT_NOTE) out of the user's
+                // linked-broker set before deciding whether to short-circuit; mirror that
+                // here before picking a redirect target.
+                redirectOrContinue(context, false, brokeredIdpAlias);
+                return;
+            }
         }
 
         if (tryLoginHint(context)) {
@@ -144,6 +153,25 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         SubjectCredentialManager credentials = user.credentialManager();
         return !credentials.isConfiguredFor(PasswordCredentialModel.TYPE)
                 && !credentials.isConfiguredFor(WebAuthnCredentialModel.TYPE_PASSWORDLESS);
+    }
+
+    private static boolean isPostBrokerLogin(AuthenticationFlowContext context) {
+        return context.getAuthenticationSession()
+                .getAuthNote(PostBrokerLoginConstants.PBL_BROKERED_IDENTITY_CONTEXT) != null;
+    }
+
+    /**
+     * Whether an untried {@code login_hint} names a user other than the one already set on the flow.
+     * A hint that matches no user counts as another user. Does not mark the hint as tried.
+     */
+    private static boolean hintNamesAnotherUser(AuthenticationFlowContext context) {
+        AuthenticationSessionModel authSession = context.getAuthenticationSession();
+        String loginHint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM);
+        if (loginHint == null || loginHint.isBlank() || authSession.getClientNote(LOGIN_HINT_TRIED_NOTE) != null) {
+            return false;
+        }
+        UserModel hinted = findHintedUser(context, loginHint.trim());
+        return hinted == null || !hinted.getId().equals(context.getUser().getId());
     }
 
     /** Looks the hint up as an email address (when the realm allows it) and then as a username. */

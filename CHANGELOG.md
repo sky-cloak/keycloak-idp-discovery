@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.5.2] - 2026-12-08
+
+- **Login hint over a re-authentication:** with a live session for one user, a request with
+  `prompt=login` and a `login_hint` naming a different user no longer sends the person to the
+  signed-in user's one linked provider. The hint is handled as on a first sign-in, so a hinted
+  user with several providers and no local credential gets the username form. A hint naming the
+  signed-in user, and a user brokered in by first or post broker login, behave as before.
+
 ## [0.5.1] - 2026-12-07
 
 - **Username step:** a user with more than one linked identity provider and no local password or

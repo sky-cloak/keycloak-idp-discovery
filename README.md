@@ -38,7 +38,9 @@ This extension does one thing, built for the split case:
   user gets the username form with the hint filled in, and so does a user with several linked
   providers and no local password or passkey, whether they arrive by hint or submit the form,
   so they can pick a provider. The hint is tried
-  once per authentication session.
+  once per authentication session. When a re-authentication (`prompt=login`, `max_age`) puts
+  the signed-in user on the flow but the hint names someone else, the hint wins: that user is
+  not sent to the signed-in user's provider.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
 necessary later, it can grow one, deliberately kept out of the first version.
