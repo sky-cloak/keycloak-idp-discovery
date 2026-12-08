@@ -10,7 +10,10 @@ policy in [VERSIONING.md](./VERSIONING.md).
   `prompt=login` and a `login_hint` naming a different user no longer sends the person to the
   signed-in user's one linked provider. The hint is handled as on a first sign-in, so a hinted
   user with several providers and no local credential gets the username form. A hint naming the
-  signed-in user, and a user brokered in by first or post broker login, behave as before.
+  signed-in user (by username or email), and a user brokered in by first or post broker login,
+  behave as before. Keycloak still refuses to finish a sign-in as a different user inside the
+  existing session ("already authenticated as different user"); the client must sign the first
+  user out for the second to complete.
 
 ## [0.5.1] - 2026-12-07
 
