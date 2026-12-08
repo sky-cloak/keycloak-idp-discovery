@@ -21,9 +21,11 @@ import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.SubjectCredentialManager;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.models.credential.WebAuthnCredentialModel;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.services.messages.Messages;
@@ -46,6 +48,14 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * and the hint would then be replayed.
      */
     static final String LOGIN_HINT_TRIED_NOTE = "idp-discovery.login-hint-tried";
+
+    /**
+     * Shown when a submitted username belongs to a user who must pick a provider. Keycloak shows a
+     * message whose key is missing from the theme as the text itself, so this reads the same in any
+     * theme; a theme can localize it by defining this exact key.
+     */
+    static final String CHOOSE_PROVIDER_MESSAGE =
+            "This account signs in with a linked provider. Choose one of the options below.";
 
     private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
 
@@ -89,6 +99,8 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * through the same {@code validateUser} as the form, so brute-force and enabled-user
      * checks apply. An unknown or disabled user is detected before the validation runs, so no
      * error is prepared for the form: the flow shows the username form with the hint filled in.
+     * The same goes for a user who would be left at a password step with nothing to check (see
+     * {@link #mustChooseAProvider}).
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
@@ -109,8 +121,29 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return false;
         }
 
-        redirectOrContinue(context, true, null);
+        LinkedIdentityProviderSelection selection =
+                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
+        if (mustChooseAProvider(context.getUser(), selection)) {
+            context.clearUser();
+            return false;
+        }
+
+        advance(context, true, selection);
         return true;
+    }
+
+    /**
+     * A user with several linked providers and no local password or passkey would reach a password
+     * step with nothing to check. They are kept on the username form instead, which lists the
+     * realm's providers, so the person picks their provider.
+     */
+    private static boolean mustChooseAProvider(UserModel user, LinkedIdentityProviderSelection selection) {
+        if (!selection.ambiguous()) {
+            return false;
+        }
+        SubjectCredentialManager credentials = user.credentialManager();
+        return !credentials.isConfiguredFor(PasswordCredentialModel.TYPE)
+                && !credentials.isConfiguredFor(WebAuthnCredentialModel.TYPE_PASSWORDLESS);
     }
 
     /** Looks the hint up as an email address (when the realm allows it) and then as a username. */
@@ -162,14 +195,30 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
-        redirectOrContinue(context, true, null);
+        LinkedIdentityProviderSelection selection =
+                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
+        if (mustChooseAProvider(context.getUser(), selection)) {
+            context.clearUser();
+            context.challenge(usernameForm(context, formData, CHOOSE_PROVIDER_MESSAGE));
+            return;
+        }
+
+        advance(context, true, selection);
     }
 
     @Override
     protected Response challenge(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
+        return usernameForm(context, formData, null);
+    }
+
+    private static Response usernameForm(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
+            String info) {
         LoginFormsProvider forms = context.form();
         if (!formData.isEmpty()) {
             forms.setFormData(formData);
+        }
+        if (info != null) {
+            forms.setInfo(info);
         }
         return forms.createLoginUsername();
     }
@@ -209,8 +258,12 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     }
 
     private void redirectOrContinue(AuthenticationFlowContext context, boolean resolvedFromForm, String excludedIdpAlias) {
-        LinkedIdentityProviderSelection selection = linkedIdentityProviderSelection(
-                context.getSession(), context.getRealm(), context.getUser(), excludedIdpAlias);
+        advance(context, resolvedFromForm, linkedIdentityProviderSelection(
+                context.getSession(), context.getRealm(), context.getUser(), excludedIdpAlias));
+    }
+
+    private void advance(AuthenticationFlowContext context, boolean resolvedFromForm,
+            LinkedIdentityProviderSelection selection) {
         if (selection.providerAlias() != null) {
             idpRedirect.accept(context, selection.providerAlias());
             return;

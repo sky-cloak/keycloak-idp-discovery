@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
@@ -18,9 +19,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
 import org.junit.jupiter.api.BeforeAll;
@@ -31,6 +35,7 @@ import org.keycloak.authentication.authenticators.broker.util.SerializedBrokered
 import org.keycloak.broker.provider.BrokeredIdentityContext;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.http.HttpRequest;
 import org.keycloak.models.AuthenticationExecutionModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.services.managers.BruteForceProtector;
@@ -40,9 +45,11 @@ import org.keycloak.authentication.authenticators.resetcred.ResetCredentialChoos
 import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.SubjectCredentialManager;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.models.credential.WebAuthnCredentialModel;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
@@ -127,6 +134,13 @@ class IdpDiscoveryAuthenticatorTest {
     private final UserProvider users = mock(UserProvider.class);
     private final RealmModel realm = mock(RealmModel.class);
     private final UserModel user = mock(UserModel.class);
+    private final SubjectCredentialManager credentials = mock(SubjectCredentialManager.class);
+
+    private void userHasLocalCredentials(boolean password, boolean passkey) {
+        when(user.credentialManager()).thenReturn(credentials);
+        when(credentials.isConfiguredFor(PasswordCredentialModel.TYPE)).thenReturn(password);
+        when(credentials.isConfiguredFor(WebAuthnCredentialModel.TYPE_PASSWORDLESS)).thenReturn(passkey);
+    }
 
     private IdpDiscoveryAuthenticator authenticatorWithHint(String hint, boolean userIsUsable,
             FederatedIdentityModel... identities) {
@@ -171,15 +185,153 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
-    void aHintForAUserWithSeveralLinkedProvidersGoesOnToTheNextStep() {
+    void aHintForAUserWithSeveralLinkedProvidersAndAPasswordGoesOnToTheNextStep() {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
                 new FederatedIdentityModel("google", "google-id", "person@example.test"),
                 new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(true, false);
 
         assertTrue(authenticator.tryLoginHint(context));
 
         verify(context).success(PasswordCredentialModel.TYPE);
         verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aHintForAUserWithSeveralLinkedProvidersAndAPasskeyGoesOnToTheNextStep() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, true);
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aHintForAUserWithSeveralLinkedProvidersAndNoLocalCredentialLeavesTheUsernameFormToShow() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(context).clearUser();
+        verify(context, never()).success(any(String.class));
+        verify(context, never()).success();
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aUserWithSeveralLinkedProvidersAndNoLocalCredentialGetsTheUsernameFormWithTheHintAndNoError() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        Response usernameForm = mock(Response.class);
+        when(form.createLoginUsername()).thenReturn(usernameForm);
+        when(context.form()).thenReturn(form);
+
+        authenticator.authenticate(context);
+
+        verify(context).challenge(usernameForm);
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(form, never()).setError(anyString(), any(Object[].class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
+        verify(context).clearUser();
+        verify(context, never()).success(any(String.class));
+        verify(context, never()).success();
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    /** The context has no user until the validation sets one, and none again after clearUser. */
+    private void flowUserSetByValidationAndClearedByClearUser(IdpDiscoveryAuthenticator authenticator) {
+        AtomicBoolean userSet = new AtomicBoolean(false);
+        when(context.getUser()).thenAnswer(call -> userSet.get() ? user : null);
+        doAnswer(call -> {
+            userSet.set(true);
+            return true;
+        }).when(authenticator).validateUser(any(), any());
+        doAnswer(call -> {
+            userSet.set(false);
+            return null;
+        }).when(context).clearUser();
+    }
+
+    private void submitUsername(String username) {
+        HttpRequest request = mock(HttpRequest.class);
+        MultivaluedMap<String, String> submitted = new MultivaluedHashMap<>();
+        submitted.add("username", username);
+        when(request.getDecodedFormParameters()).thenReturn(submitted);
+        when(context.getHttpRequest()).thenReturn(request);
+    }
+
+    @Test
+    void aSubmittedUsernameForAUserWithSeveralLinkedProvidersAndNoLocalCredentialShowsTheUsernameFormAgain() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        submitUsername("person@example.test");
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        Response usernameForm = mock(Response.class);
+        when(form.createLoginUsername()).thenReturn(usernameForm);
+        when(context.form()).thenReturn(form);
+
+        authenticator.action(context);
+
+        verify(context).clearUser();
+        verify(context).challenge(usernameForm);
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+        verify(form, never()).setError(anyString(), any(Object[].class));
+        verify(context, never()).success(any(String.class));
+        verify(context, never()).success();
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aSubmittedUsernameForAUserWithSeveralLinkedProvidersAndAPasswordGoesOnToTheNextStep() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(true, false);
+        submitUsername("person@example.test");
+
+        authenticator.action(context);
+
+        verify(context, never()).clearUser();
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aSubmittedUsernameForAUserWithOneLinkedProviderAndNoLocalCredentialRedirectsToIt() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        submitUsername("person@example.test");
+
+        authenticator.action(context);
+
+        verify(redirect).accept(context, "google");
+        verify(context, never()).clearUser();
+    }
+
+    @Test
+    void aHintForAUserWithOneLinkedProviderAndNoLocalCredentialStillRedirectsToIt() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "google");
     }
 
     @Test
