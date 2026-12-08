@@ -43,19 +43,24 @@ final class LastProviderEventListener implements EventListenerProvider {
         }
         if (!provider.equals(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE))) {
             user.setSingleAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE, provider);
+        }
+        // The user signed themselves in through a provider: any earlier wrong account is behind them.
+        if (user.getFirstAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE) != null) {
             user.removeAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE);
         }
         markWrongAccountForHintedUser(realm, user, provider);
     }
 
     /**
-     * When a login hint named someone else and this provider is the one remembered for them, the
-     * provider signed in the wrong account for that hint. Mark it on the hinted user so a
+     * When this authentication session was sent to the provider as the one remembered for the
+     * hinted user, and someone else came back, the provider signed in the wrong account for that
+     * hint. Mark it on the hinted user so a
      * {@code prompt=login} retry is not sent back to it.
      */
     private void markWrongAccountForHintedUser(RealmModel realm, UserModel signedIn, String provider) {
         AuthenticationSessionModel authSession = session.getContext().getAuthenticationSession();
-        if (authSession == null) {
+        if (authSession == null
+                || !provider.equals(authSession.getClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE))) {
             return;
         }
         String hint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM);

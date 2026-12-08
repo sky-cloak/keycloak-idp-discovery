@@ -67,6 +67,12 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      */
     static final String WRONG_ACCOUNT_PROVIDER_ATTRIBUTE = "idp-discovery.wrong-account-provider";
 
+    /**
+     * Client note naming the provider this authentication session was sent to as the remembered
+     * one. Only such a session can mark a wrong account (see {@link LastProviderEventListener}).
+     */
+    static final String REMEMBERED_REDIRECT_NOTE = "idp-discovery.remembered-redirect";
+
     /** Form attribute listing the aliases of the hinted user's linked providers, for the theme. */
     static final String LINKED_PROVIDERS_FORM_ATTRIBUTE = "linkedIdentityProviders";
 
@@ -145,14 +151,23 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return false;
         }
 
-        LinkedIdentityProviderSelection selection =
-                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
+        List<String> linked = linkedAliases(context.getSession(), context.getRealm(), context.getUser());
+        LinkedIdentityProviderSelection selection = selectLinkedIdentityProvider(linked, null);
         if (mustChooseAProvider(context.getUser(), selection)) {
-            List<String> linked = linkedAliases(context.getSession(), context.getRealm(), context.getUser());
+            // Both the remembered provider and the provider list are opt-in: a realm turns them on
+            // by adding the event listener.
+            if (!listenerEnabled(context.getRealm())) {
+                context.clearUser();
+                return false;
+            }
             String remembered = rememberedProvider(context, linked);
             if (remembered != null) {
-                // Tried at most once per authentication session, like the hint itself: back on
-                // this step the hint is spent and the person gets the form to pick another.
+                // Tried at most once per authentication session, like the hint itself. The user is
+                // cleared first: back on this step (the provider failed or was cancelled) the hint
+                // is spent and the person gets the form to pick another, rather than going on as
+                // this user to a password step they cannot pass.
+                context.clearUser();
+                context.getAuthenticationSession().setClientNote(REMEMBERED_REDIRECT_NOTE, remembered);
                 idpRedirect.accept(context, remembered);
                 return true;
             }
@@ -184,6 +199,12 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return null;
         }
         return last;
+    }
+
+    private static boolean listenerEnabled(RealmModel realm) {
+        try (Stream<String> listeners = realm.getEventsListenersStream()) {
+            return listeners.anyMatch(LastProviderEventListenerFactory.PROVIDER_ID::equals);
+        }
     }
 
     private static List<String> linkedAliases(KeycloakSession session, RealmModel realm, UserModel user) {
@@ -392,6 +413,12 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return new LinkedIdentityProviderSelection(candidates.get(0).getIdentityProvider(), false);
         }
         return new LinkedIdentityProviderSelection(null, candidates.size() > 1);
+    }
+
+    private static LinkedIdentityProviderSelection selectLinkedIdentityProvider(List<String> aliases,
+            String excludedIdpAlias) {
+        return selectLinkedIdentityProvider(
+                aliases.stream().map(alias -> new FederatedIdentityModel(alias, null, null)), excludedIdpAlias);
     }
 
     private static LinkedIdentityProviderSelection linkedIdentityProviderSelection(

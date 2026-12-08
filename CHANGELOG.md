@@ -12,12 +12,16 @@ policy in [VERSIONING.md](./VERSIONING.md).
   or passkey is then sent to that provider, if it is still linked, instead of getting the username
   form. It is tried once per authentication session: back on the username step (cancelled, failed),
   the person gets the form and can pick another provider.
-- **Wrong account:** when a provider sent a hinted user's way signs in someone else, it is marked on
-  the hinted user (`idp-discovery.wrong-account-provider`), and a `prompt=login` request for that
-  user is not sent back to it. The mark clears on the user's next brokered login.
+- **Wrong account:** when the remembered provider, sent a hinted user's way by this extension, signs
+  in someone else, it is marked on the hinted user (`idp-discovery.wrong-account-provider`), and a
+  `prompt=login` request for that user is not sent back to it. The mark clears on the user's next
+  brokered login.
 - **Linked providers on the form:** when the username form is shown for a hinted user who must pick
   a provider, the aliases of their linked providers are passed to the theme as the
   `linkedIdentityProviders` form attribute, so it can list those first.
+- Both are off unless the realm has the `idp-discovery` event listener. With it on, a `login_hint`
+  reveals which providers a user is linked to and last used, the same kind of disclosure as the
+  existing redirect for a user with one linked provider.
 
 ## [0.5.2] - 2026-12-08
 

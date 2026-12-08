@@ -63,7 +63,13 @@ class LastProviderEventListenerTest {
     }
 
     private void hintNames(String hint, UserModel hintedUser) {
+        hintNames(hint, hintedUser, "google");
+    }
+
+    /** {@code rememberedRedirect}: the provider this auth session was sent to as the remembered one. */
+    private void hintNames(String hint, UserModel hintedUser, String rememberedRedirect) {
         when(keycloakContext.getAuthenticationSession()).thenReturn(authSession);
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE)).thenReturn(rememberedRedirect);
         when(authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM)).thenReturn(hint);
         when(users.getUserByEmail(realm, hint)).thenReturn(hintedUser);
     }
@@ -73,17 +79,39 @@ class LastProviderEventListenerTest {
         listener.onEvent(event(EventType.LOGIN, "github"));
 
         verify(user).setSingleAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE, "github");
-        verify(user).removeAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE);
+        verify(user, never()).removeAttribute(anyString());
     }
 
     @Test
-    void anUnchangedProviderIsNotWrittenAgain() {
+    void anUnchangedProviderWithoutAMarkIsNotWrittenAgain() {
         when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn("github");
 
         listener.onEvent(event(EventType.LOGIN, "github"));
 
         verify(user, never()).setSingleAttribute(anyString(), anyString());
         verify(user, never()).removeAttribute(anyString());
+    }
+
+    @Test
+    void aBrokeredLoginWithTheSameProviderStillClearsAWrongAccountMark() {
+        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn("github");
+        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE)).thenReturn("github");
+
+        listener.onEvent(event(EventType.LOGIN, "github"));
+
+        verify(user, never()).setSingleAttribute(anyString(), anyString());
+        verify(user).removeAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE);
+    }
+
+    @Test
+    void theHintedUserIsNotMarkedWhenThisSessionWasNotSentThereAsTheRememberedProvider() {
+        // Someone clicked that provider's button themselves on a page hinted for another user.
+        hintNames("person@example.test", hinted, null);
+        when(hinted.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn("google");
+
+        listener.onEvent(event(EventType.LOGIN, "google"));
+
+        verify(hinted, never()).setSingleAttribute(anyString(), anyString());
     }
 
     @Test

@@ -48,9 +48,11 @@ This extension does one thing, built for the split case:
   is still linked, once per authentication session. A `prompt=login` request is not sent back to a
   provider that last signed someone else in for that user's hint. Without the listener, nothing is
   stored and nothing changes.
-- **Tells the theme which providers the user has.** When it shows the username form for such a
-  hinted user, it sets the `linkedIdentityProviders` form attribute to their linked aliases, so a
-  theme can show those first.
+- **Tells the theme which providers the user has (same opt-in).** When it shows the username form
+  for such a hinted user, it sets the `linkedIdentityProviders` form attribute to their linked
+  aliases, so a theme can show those first. Like the redirect for a user with one linked provider,
+  both features let anyone who knows an email address learn which providers it uses: turn the
+  listener on only where that is acceptable.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
 necessary later, it can grow one, deliberately kept out of the first version.

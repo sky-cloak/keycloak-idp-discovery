@@ -620,7 +620,14 @@ class IdpDiscoveryAuthenticatorTest {
                 new FederatedIdentityModel("github", "github-id", "person@example.test"));
         userHasLocalCredentials(false, false);
         when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn(lastProvider);
+        realmHasTheListener(true);
         return authenticator;
+    }
+
+    private void realmHasTheListener(boolean enabled) {
+        when(realm.getEventsListenersStream()).thenAnswer(call -> enabled
+                ? Stream.of("jboss-logging", LastProviderEventListenerFactory.PROVIDER_ID)
+                : Stream.of("jboss-logging"));
     }
 
     private void promptLogin() {
@@ -638,7 +645,10 @@ class IdpDiscoveryAuthenticatorTest {
         assertTrue(authenticator.tryLoginHint(context));
 
         verify(redirect).accept(context, "github");
-        verify(context, never()).clearUser();
+        verify(authSession).setClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE, "github");
+        // Cleared, so coming back from the provider (an error, a cancel) shows the form instead
+        // of continuing this user to a password step they cannot pass.
+        verify(context).clearUser();
         verify(context, never()).success(any(String.class));
     }
 
@@ -736,5 +746,20 @@ class IdpDiscoveryAuthenticatorTest {
 
         verify(redirect, never()).accept(any(), anyString());
         verify(context).success(PasswordCredentialModel.TYPE);
+    }
+
+    @Test
+    void withoutTheListenerOnTheRealmNothingRememberedIsUsedAndNoListIsShown() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        realmHasTheListener(false);
+        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
+                IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
     }
 }
