@@ -49,6 +49,14 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      */
     static final String LOGIN_HINT_TRIED_NOTE = "idp-discovery.login-hint-tried";
 
+    /**
+     * Shown when a submitted username belongs to a user who must pick a provider. Keycloak shows a
+     * message whose key is missing from the theme as the text itself, so this reads the same in any
+     * theme; a theme can localize it by defining this exact key.
+     */
+    static final String CHOOSE_PROVIDER_MESSAGE =
+            "This account signs in with a linked provider. Choose one of the options below.";
+
     private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
 
     public IdpDiscoveryAuthenticator(KeycloakSession session) {
@@ -191,7 +199,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
                 linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
         if (mustChooseAProvider(context.getUser(), selection)) {
             context.clearUser();
-            context.challenge(challenge(context, formData));
+            context.challenge(usernameForm(context, formData, CHOOSE_PROVIDER_MESSAGE));
             return;
         }
 
@@ -200,9 +208,17 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     @Override
     protected Response challenge(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
+        return usernameForm(context, formData, null);
+    }
+
+    private static Response usernameForm(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
+            String info) {
         LoginFormsProvider forms = context.form();
         if (!formData.isEmpty()) {
             forms.setFormData(formData);
+        }
+        if (info != null) {
+            forms.setInfo(info);
         }
         return forms.createLoginUsername();
     }

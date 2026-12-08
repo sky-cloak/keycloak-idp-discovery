@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
@@ -18,6 +19,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
@@ -229,8 +231,7 @@ class IdpDiscoveryAuthenticatorTest {
                 new FederatedIdentityModel("google", "google-id", "person@example.test"),
                 new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
         userHasLocalCredentials(false, false);
-        // No user at the start, the one the validation set, then none again once it is cleared.
-        when(context.getUser()).thenReturn(null, user, user, null);
+        flowUserSetByValidationAndClearedByClearUser(authenticator);
         LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
         Response usernameForm = mock(Response.class);
         when(form.createLoginUsername()).thenReturn(usernameForm);
@@ -241,10 +242,25 @@ class IdpDiscoveryAuthenticatorTest {
         verify(context).challenge(usernameForm);
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(form, never()).setError(anyString(), any(Object[].class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
         verify(context).clearUser();
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
         verify(redirect, never()).accept(any(), anyString());
+    }
+
+    /** The context has no user until the validation sets one, and none again after clearUser. */
+    private void flowUserSetByValidationAndClearedByClearUser(IdpDiscoveryAuthenticator authenticator) {
+        AtomicBoolean userSet = new AtomicBoolean(false);
+        when(context.getUser()).thenAnswer(call -> userSet.get() ? user : null);
+        doAnswer(call -> {
+            userSet.set(true);
+            return true;
+        }).when(authenticator).validateUser(any(), any());
+        doAnswer(call -> {
+            userSet.set(false);
+            return null;
+        }).when(context).clearUser();
     }
 
     private void submitUsername(String username) {
@@ -272,6 +288,7 @@ class IdpDiscoveryAuthenticatorTest {
         verify(context).clearUser();
         verify(context).challenge(usernameForm);
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
         verify(form, never()).setError(anyString(), any(Object[].class));
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();

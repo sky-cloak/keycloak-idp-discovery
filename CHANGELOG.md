@@ -8,8 +8,9 @@ policy in [VERSIONING.md](./VERSIONING.md).
 
 - **Username step:** a user with more than one linked identity provider and no local password or
   passkey is kept on the username form, which lists the realm's providers, instead of being sent
-  to a password step with nothing to check. This covers a `login_hint` (the hint stays filled in)
-  and a submitted username alike. A user with a password or a passkey is unaffected, and so is a
+  to a password step with nothing to check. This covers a `login_hint` (the hint stays filled in,
+  no message, so the page looks like the one an unknown user gets) and a submitted username (the
+  form comes back with a message asking them to choose a provider). A user with a password or a passkey is unaffected, and so is a
   user with exactly one linked provider (still redirected to it).
 
 ## [0.5.0] - 2026-12-06
