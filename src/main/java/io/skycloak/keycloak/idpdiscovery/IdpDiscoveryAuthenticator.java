@@ -106,9 +106,6 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (hinted == null || !hinted.isEnabled()) {
             return false;
         }
-        if (mustChooseAProvider(context, hinted)) {
-            return false;
-        }
 
         MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
         formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
@@ -116,17 +113,24 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return false;
         }
 
-        redirectOrContinue(context, true, null);
+        LinkedIdentityProviderSelection selection =
+                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
+        if (mustChooseAProvider(context.getUser(), selection)) {
+            context.clearUser();
+            return false;
+        }
+
+        advance(context, true, selection);
         return true;
     }
 
     /**
      * A user with several linked providers and no local password or passkey would reach a password
-     * step with nothing to check. The hint is not applied for them: the username form shows with the
-     * hint filled in and the realm's provider buttons, so the person picks their provider.
+     * step with nothing to check. They are kept on the username form instead, which lists the
+     * realm's providers, so the person picks their provider.
      */
-    private static boolean mustChooseAProvider(AuthenticationFlowContext context, UserModel user) {
-        if (!linkedIdentityProviderSelection(context.getSession(), context.getRealm(), user, null).ambiguous()) {
+    private static boolean mustChooseAProvider(UserModel user, LinkedIdentityProviderSelection selection) {
+        if (!selection.ambiguous()) {
             return false;
         }
         SubjectCredentialManager credentials = user.credentialManager();
@@ -183,7 +187,15 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
-        redirectOrContinue(context, true, null);
+        LinkedIdentityProviderSelection selection =
+                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
+        if (mustChooseAProvider(context.getUser(), selection)) {
+            context.clearUser();
+            context.challenge(challenge(context, formData));
+            return;
+        }
+
+        advance(context, true, selection);
     }
 
     @Override
@@ -230,8 +242,12 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     }
 
     private void redirectOrContinue(AuthenticationFlowContext context, boolean resolvedFromForm, String excludedIdpAlias) {
-        LinkedIdentityProviderSelection selection = linkedIdentityProviderSelection(
-                context.getSession(), context.getRealm(), context.getUser(), excludedIdpAlias);
+        advance(context, resolvedFromForm, linkedIdentityProviderSelection(
+                context.getSession(), context.getRealm(), context.getUser(), excludedIdpAlias));
+    }
+
+    private void advance(AuthenticationFlowContext context, boolean resolvedFromForm,
+            LinkedIdentityProviderSelection selection) {
         if (selection.providerAlias() != null) {
             idpRedirect.accept(context, selection.providerAlias());
             return;

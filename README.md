@@ -36,7 +36,8 @@ This extension does one thing, built for the split case:
   through the same user validation as the form (brute-force and disabled-user checks included),
   then the steps above apply, so a known user skips the username page. An unknown or disabled
   user gets the username form with the hint filled in, and so does a user with several linked
-  providers and no local password or passkey, so they can pick a provider. The hint is tried
+  providers and no local password or passkey, whether they arrive by hint or submit the form,
+  so they can pick a provider. The hint is tried
   once per authentication session.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
