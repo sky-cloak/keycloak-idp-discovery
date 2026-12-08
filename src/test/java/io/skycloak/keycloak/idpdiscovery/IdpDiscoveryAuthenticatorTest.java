@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
+import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginConstants;
 import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
 import org.keycloak.events.EventBuilder;
@@ -435,6 +436,7 @@ class IdpDiscoveryAuthenticatorTest {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("other@example.test", true,
                 new FederatedIdentityModel("google", "external-id", "person@example.test"));
         when(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN)).thenReturn(null);
+        when(authSession.getAuthNote(AbstractIdpAuthenticator.BROKERED_CONTEXT_NOTE)).thenReturn("{}");
         // The only linked provider is the one that just brokered this user in.
         SerializedBrokeredIdentityContext brokered = mock(SerializedBrokeredIdentityContext.class);
         BrokeredIdentityContext deserialized = mock(BrokeredIdentityContext.class);
@@ -455,6 +457,145 @@ class IdpDiscoveryAuthenticatorTest {
         verify(authenticator, never()).tryLoginHint(any());
         verify(redirect, never()).accept(any(), anyString());
         verify(context).success();
+    }
+
+    private final UserModel ssoUser = mock(UserModel.class);
+
+    /**
+     * prompt=login with a live SSO session for another person: the cookie step sets the SSO user on
+     * the flow, and the hint names someone else with several providers and no local credential.
+     */
+    private IdpDiscoveryAuthenticator ssoUserSetAndHintNamesSomeoneElse() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("github", "github-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        when(user.getId()).thenReturn("hinted-user");
+        when(ssoUser.getId()).thenReturn("sso-user");
+        when(users.getFederatedIdentitiesStream(realm, ssoUser)).thenAnswer(
+                call -> Stream.of(new FederatedIdentityModel("google", "sso-google-id", "sso@example.test")));
+        AtomicBoolean ssoUserSet = new AtomicBoolean(true);
+        AtomicBoolean hintedUserSet = new AtomicBoolean(false);
+        when(context.getUser()).thenAnswer(call -> ssoUserSet.get() ? ssoUser : hintedUserSet.get() ? user : null);
+        doAnswer(call -> {
+            hintedUserSet.set(true);
+            return true;
+        }).when(authenticator).validateUser(any(), any());
+        doAnswer(call -> {
+            ssoUserSet.set(false);
+            hintedUserSet.set(false);
+            return null;
+        }).when(context).clearUser();
+        return authenticator;
+    }
+
+    @Test
+    void aHintForSomeoneElseIsNotSentToTheSsoUsersProvider() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        Response usernameForm = mock(Response.class);
+        when(form.createLoginUsername()).thenReturn(usernameForm);
+        when(context.form()).thenReturn(form);
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(authenticator).tryLoginHint(context);
+        verify(context).challenge(usernameForm);
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(context, never()).success(any(String.class));
+        verify(context, never()).success();
+    }
+
+    @Test
+    void aUserBrokeredInByPostBrokerLoginIsNeverReplacedByTheHint() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(authSession.getAuthNote(PostBrokerLoginConstants.PBL_BROKERED_IDENTITY_CONTEXT)).thenReturn("{}");
+
+        authenticator.authenticate(context);
+
+        verify(context, never()).clearUser();
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect).accept(context, "google");
+    }
+
+    private LoginFormsProvider usernameFormShown() {
+        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
+        when(form.createLoginUsername()).thenReturn(mock(Response.class));
+        when(context.form()).thenReturn(form);
+        return form;
+    }
+
+    @Test
+    void aHintMatchingNoUserIsNotSentToTheSsoUsersProvider() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(users.getUserByEmail(realm, "person@example.test")).thenReturn(null);
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(context).clearUser();
+        verify(redirect, never()).accept(any(), anyString());
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(context, never()).success();
+    }
+
+    @Test
+    void aRestartedFlowWithTheHintAlreadyTriedStillShowsTheUsernameForm() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(context).clearUser();
+        verify(redirect, never()).accept(any(), anyString());
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+        verify(context, never()).success();
+    }
+
+    @Test
+    void aUserBrokeredInByFirstBrokerLoginIsNeverReplacedByTheHint() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(authSession.getAuthNote(AbstractIdpAuthenticator.BROKERED_CONTEXT_NOTE)).thenReturn("{}");
+
+        try (MockedStatic<SerializedBrokeredIdentityContext> serialized =
+                mockStatic(SerializedBrokeredIdentityContext.class)) {
+            authenticator.authenticate(context);
+        }
+
+        verify(context, never()).clearUser();
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect).accept(context, "google");
+    }
+
+    @Test
+    void aHintEqualToTheSsoUsersEmailIsTheSameUserEvenWithoutEmailLogin() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(realm.isLoginWithEmailAllowed()).thenReturn(false);
+        when(ssoUser.getUsername()).thenReturn("sso-username");
+        when(ssoUser.getEmail()).thenReturn("Person@Example.test");
+
+        authenticator.authenticate(context);
+
+        verify(context, never()).clearUser();
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect).accept(context, "google");
+    }
+
+    @Test
+    void aHintForTheSsoUserKeepsTheRedirectToTheirProvider() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+        when(user.getId()).thenReturn("same-user");
+
+        authenticator.authenticate(context);
+
+        verify(redirect).accept(context, "google");
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(context, never()).clearUser();
     }
 
     @Test
