@@ -35,8 +35,9 @@ This extension does one thing, built for the split case:
 - **Treats a `login_hint` on the first request as the submitted username.** The hint goes
   through the same user validation as the form (brute-force and disabled-user checks included),
   then the steps above apply, so a known user skips the username page. An unknown or disabled
-  user gets the username form with the hint filled in. The hint is tried once per
-  authentication session.
+  user gets the username form with the hint filled in, and so does a user with several linked
+  providers and no local password or passkey, so they can pick a provider. The hint is tried
+  once per authentication session.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
 necessary later, it can grow one, deliberately kept out of the first version.

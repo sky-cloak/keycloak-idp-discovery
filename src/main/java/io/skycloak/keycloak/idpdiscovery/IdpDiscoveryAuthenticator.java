@@ -21,9 +21,11 @@ import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.SubjectCredentialManager;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
+import org.keycloak.models.credential.WebAuthnCredentialModel;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.services.messages.Messages;
@@ -89,6 +91,8 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * through the same {@code validateUser} as the form, so brute-force and enabled-user
      * checks apply. An unknown or disabled user is detected before the validation runs, so no
      * error is prepared for the form: the flow shows the username form with the hint filled in.
+     * The same goes for a user who would be left at a password step with nothing to check (see
+     * {@link #mustChooseAProvider}).
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
@@ -102,6 +106,9 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (hinted == null || !hinted.isEnabled()) {
             return false;
         }
+        if (mustChooseAProvider(context, hinted)) {
+            return false;
+        }
 
         MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
         formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
@@ -111,6 +118,20 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
         redirectOrContinue(context, true, null);
         return true;
+    }
+
+    /**
+     * A user with several linked providers and no local password or passkey would reach a password
+     * step with nothing to check. The hint is not applied for them: the username form shows with the
+     * hint filled in and the realm's provider buttons, so the person picks their provider.
+     */
+    private static boolean mustChooseAProvider(AuthenticationFlowContext context, UserModel user) {
+        if (!linkedIdentityProviderSelection(context.getSession(), context.getRealm(), user, null).ambiguous()) {
+            return false;
+        }
+        SubjectCredentialManager credentials = user.credentialManager();
+        return !credentials.isConfiguredFor(PasswordCredentialModel.TYPE)
+                && !credentials.isConfiguredFor(WebAuthnCredentialModel.TYPE_PASSWORDLESS);
     }
 
     /** Looks the hint up as an email address (when the realm allows it) and then as a username. */

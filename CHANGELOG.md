@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.5.1] - 2026-12-07
+
+- **Login hint:** a hinted user with more than one linked identity provider and no local password
+  or passkey now gets the username form with the hint filled in and the realm's provider
+  buttons, instead of a password step with nothing to check. A user with a password or a passkey
+  is unaffected, and so is a user with exactly one linked provider (still redirected to it).
+
 ## [0.5.0] - 2026-12-06
 
 - **Login hint:** a `login_hint` on the first request is now treated as the submitted username.
