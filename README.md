@@ -39,8 +39,10 @@ This extension does one thing, built for the split case:
   providers and no local password or passkey, whether they arrive by hint or submit the form,
   so they can pick a provider. The hint is tried
   once per authentication session. When a re-authentication (`prompt=login`, `max_age`) puts
-  the signed-in user on the flow but the hint names someone else, the hint wins: that user is
-  not sent to the signed-in user's provider.
+  the signed-in user on the flow but the hint names someone else, that user is not sent to the
+  signed-in user's provider: the username form is shown with the hint filled in. Keycloak keeps
+  the first selected user for the whole authentication session, so nobody is redirected from it and
+  the hinted user cannot finish there; the client must sign the first user out.
 
 - **Remembers the last provider (optional).** With the `idp-discovery` event listener added to the
   realm's event listeners, each successful brokered login stores its provider on the user. A hinted
@@ -87,7 +89,7 @@ settings, Events, Event listeners). It does not need user events to be saved.
 
 ## Keycloak compatibility
 
-Built against and **pinned to Keycloak 26.8.2 only**. This extends Keycloak's internal
+Built against and **pinned to Keycloak 26.8.3 only**. This extends Keycloak's internal
 implementation classes (`UsernamePasswordForm`, `IdentityProviderAuthenticator`) for correctness
 rather than reimplementing username/password/broker-redirect logic from scratch, and those
 internal classes genuinely differ across 26.x patch releases - confirmed, this does not compile
