@@ -450,6 +450,8 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (!isResetPasswordUser(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN))) {
             return false;
         }
+        // Removed first: a note that survived the restart would restart this step again.
+        authSession.removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
         context.resetFlow();
         return true;
     }

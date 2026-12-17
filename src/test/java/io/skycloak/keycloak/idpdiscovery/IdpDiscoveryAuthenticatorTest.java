@@ -760,7 +760,10 @@ class IdpDiscoveryAuthenticatorTest {
 
         authenticator.authenticate(context);
 
-        verify(context).resetFlow();
+        // The note goes first: were it to survive the restart, this step would restart the flow again.
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(authSession, context);
+        order.verify(authSession).removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
+        order.verify(context).resetFlow();
         verify(context, never()).clearUser();
         verify(authenticator, never()).tryLoginHint(any());
         verify(redirect, never()).accept(any(), anyString());
