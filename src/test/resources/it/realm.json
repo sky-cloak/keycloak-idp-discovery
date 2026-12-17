@@ -1,0 +1,113 @@
+{
+  "realm": "idp-it",
+  "enabled": true,
+  "sslRequired": "none",
+  "loginWithEmailAllowed": true,
+  "eventsListeners": ["jboss-logging", "idp-discovery"],
+  "browserFlow": "idp-discovery-browser",
+  "clients": [
+    {
+      "clientId": "it-client",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "redirectUris": ["http://localhost:9999/*"]
+    }
+  ],
+  "identityProviders": [
+    {
+      "alias": "idp-one",
+      "providerId": "oidc",
+      "enabled": true,
+      "config": {
+        "authorizationUrl": "http://idp.invalid/authorize",
+        "tokenUrl": "http://idp.invalid/token",
+        "clientId": "keycloak",
+        "clientSecret": "unused",
+        "clientAuthMethod": "client_secret_post"
+      }
+    },
+    {
+      "alias": "idp-two",
+      "providerId": "oidc",
+      "enabled": true,
+      "config": {
+        "authorizationUrl": "http://idp.invalid/authorize",
+        "tokenUrl": "http://idp.invalid/token",
+        "clientId": "keycloak",
+        "clientSecret": "unused",
+        "clientAuthMethod": "client_secret_post"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@example.test",
+      "firstName": "Alice",
+      "lastName": "Local",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{"type": "password", "value": "alice-pw", "temporary": false}]
+    },
+    {
+      "username": "bob",
+      "email": "bob@example.test",
+      "firstName": "Bob",
+      "lastName": "Remembered",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {"idp-discovery.last-provider": ["idp-two"]},
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "bob-one", "userName": "bob@example.test"},
+        {"identityProvider": "idp-two", "userId": "bob-two", "userName": "bob@example.test"}
+      ]
+    },
+    {
+      "username": "carol",
+      "email": "carol@example.test",
+      "firstName": "Carol",
+      "lastName": "Chooser",
+      "enabled": true,
+      "emailVerified": true,
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "carol-one", "userName": "carol@example.test"},
+        {"identityProvider": "idp-two", "userId": "carol-two", "userName": "carol@example.test"}
+      ]
+    },
+    {
+      "username": "dave",
+      "email": "dave@example.test",
+      "firstName": "Dave",
+      "lastName": "Single",
+      "enabled": true,
+      "emailVerified": true,
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "dave-one", "userName": "dave@example.test"}
+      ]
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "idp-discovery-browser",
+      "description": "Split login with IdP discovery on the username step",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "auth-cookie", "authenticatorFlow": false, "requirement": "ALTERNATIVE", "priority": 10, "userSetupAllowed": false},
+        {"authenticatorFlow": true, "requirement": "ALTERNATIVE", "priority": 30, "flowAlias": "idp-discovery-browser forms", "userSetupAllowed": false}
+      ]
+    },
+    {
+      "alias": "idp-discovery-browser forms",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "idp-discovery", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 10, "userSetupAllowed": false},
+        {"authenticator": "auth-password-form", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 20, "userSetupAllowed": false}
+      ]
+    }
+  ]
+}

@@ -6,6 +6,7 @@ Thanks for your interest in improving Keycloak IdP Discovery.
 
 ```bash
 mvn package    # build + unit tests, against the pinned Keycloak version (see pom.xml)
+mvn verify     # also runs the integration test: a real Keycloak in Docker (-DskipITs to skip)
 ```
 
 JDK 21 is used to build; the jar targets bytecode 17. This extends Keycloak's

@@ -28,5 +28,5 @@ jobs:
       # the public SPI surface, and those genuinely differ across 26.x patch
       # lines - confirmed: this does not compile against 26.2.0. Pinned to
       # 26.8.3 only. See VERSIONING.md.
-      - name: Test and package (Keycloak 26.8.3)
+      - name: Test, package and integration test (Keycloak 26.8.3)
         run: mvn -B -Dkeycloak.version=26.8.3 verify
