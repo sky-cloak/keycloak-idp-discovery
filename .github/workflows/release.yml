@@ -38,8 +38,10 @@ jobs:
       # This extends Keycloak's internal implementation classes (not just the
       # public SPI), which genuinely differ across 26.x patch lines - no
       # secondary older-version compile check here. Pinned to 26.8.3 only.
+      # verify, not package, so the integration test (a real Keycloak in Docker,
+      # available on the hosted runner) passes on the tagged commit.
       - name: Build release JAR against Keycloak 26.8.3
-        run: mvn -B -Dkeycloak.version=26.8.3 package
+        run: mvn -B -Dkeycloak.version=26.8.3 verify
 
       - name: Compose release notes
         id: notes
