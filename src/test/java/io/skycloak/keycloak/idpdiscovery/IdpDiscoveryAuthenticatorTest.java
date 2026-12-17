@@ -267,6 +267,24 @@ class IdpDiscoveryAuthenticatorTest {
         verify(context, never()).resetFlow();
     }
 
+    /** Wires what Keycloak's enabled-user check needs to find {@code user} temporarily locked out. */
+    private EventBuilder userIsLockedByBruteForce() {
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(protector.isTemporarilyDisabled(session, realm, user)).thenReturn(true);
+        when(context.getProtector()).thenReturn(protector);
+        return failedChecksAreWired();
+    }
+
+    private EventBuilder failedChecksAreWired() {
+        AuthenticationExecutionModel execution = mock(AuthenticationExecutionModel.class);
+        when(execution.getId()).thenReturn("execution-id");
+        when(context.getExecution()).thenReturn(execution);
+        EventBuilder event = mock(EventBuilder.class, RETURNS_SELF);
+        when(context.getEvent()).thenReturn(event);
+        return event;
+    }
+
     private void submitUsername(String username) {
         HttpRequest request = mock(HttpRequest.class);
         MultivaluedMap<String, String> submitted = new MultivaluedHashMap<>();
@@ -297,6 +315,49 @@ class IdpDiscoveryAuthenticatorTest {
         verify(form, never()).setError(anyString(), any(Object[].class));
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aSubmittedUsernameForALockedUserWhoMustPickAProviderDoesNotShowTheChooseAProviderForm() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        EventBuilder event = userIsLockedByBruteForce();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(event).error(Errors.USER_TEMPORARILY_DISABLED);
+        verify(context).forceChallenge(any(Response.class));
+        verify(context, never()).challenge(any(Response.class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aSubmittedUsernameForADisabledUserWhoMustPickAProviderDoesNotShowTheChooseAProviderForm() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        when(user.isEnabled()).thenReturn(false);
+        EventBuilder event = failedChecksAreWired();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(event).error(Errors.USER_DISABLED);
+        verify(context).forceChallenge(any(Response.class));
+        verify(context, never()).challenge(any(Response.class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(redirect, never()).accept(any(), anyString());
     }
 
@@ -708,6 +769,21 @@ class IdpDiscoveryAuthenticatorTest {
         verify(authSession).setClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE, "github");
         // Never selected, so coming back from the provider (an error, a cancel) shows the form
         // instead of continuing this user to a password step they cannot pass.
+        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(context, never()).success(any(String.class));
+    }
+
+    @Test
+    void aLockedHintedUserIsNotSentToTheRememberedProvider() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        userIsLockedByBruteForce();
+        usernameFormShown();
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(authSession, never()).setClientNote(
+                org.mockito.ArgumentMatchers.eq(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE), anyString());
         verifyNoUserWasSelectedOrCleared(authenticator);
         verify(context, never()).success(any(String.class));
     }
