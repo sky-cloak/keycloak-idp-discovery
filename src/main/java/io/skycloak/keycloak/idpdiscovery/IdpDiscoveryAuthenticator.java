@@ -134,12 +134,13 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     }
 
     /**
-     * Treats a {@code login_hint} on the first request as the submitted username. It goes
-     * through the same {@code validateUser} as the form, so brute-force and enabled-user
-     * checks apply. An unknown or disabled user is detected before the validation runs, so no
-     * error is prepared for the form: the flow shows the username form with the hint filled in.
-     * The same goes for a user who would be left at a password step with nothing to check (see
-     * {@link #mustChooseAProvider}).
+     * Treats a {@code login_hint} on the first request as the submitted username. A user who can
+     * go on is validated through the same {@code validateUser} as the form, so brute-force and
+     * enabled-user checks apply. An unknown or disabled user is detected before the validation runs,
+     * so no error is prepared for the form: the flow shows the username form with the hint filled in.
+     * A user who would be left at a password step with nothing to check (see
+     * {@link #mustChooseAProvider}) is not validated or selected: only the {@code enabledUser}
+     * check runs, before any remembered provider is used, and the form is shown if it fails.
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
