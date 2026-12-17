@@ -20,7 +20,7 @@ it to compile; it won't.
 - Keep changes focused: one concern per PR.
 - Add or update tests for any behavior change.
 - Use conventional-commit messages (`feat`, `fix`, `docs`, `chore`, ...).
-- Make sure `mvn package` passes and the change has been verified live against a
+- Make sure `mvn verify` passes and the change has been verified live against a
   real Keycloak before opening the PR.
 
 ## Reporting bugs
