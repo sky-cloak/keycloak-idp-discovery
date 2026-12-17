@@ -4,6 +4,34 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.7.0] - 2026-12-16
+
+Rebuilt against Keycloak 26.8.3, with code changes: 26.8.3 keeps the first selected user for the
+whole authentication session, and `AuthenticationFlowContext.clearUser()` now discards the
+authentication progress and restarts the flow. 0.6.0 called `clearUser()` and carried on, which on
+26.8.3 recursed until `StackOverflowError` (a re-authentication with a hint for someone else) or
+turned the remembered-provider redirect into the username form. 0.7.0 decides on the hinted or
+typed user before selecting one, so no user is selected and then dropped. Do not run 0.6.0 or
+earlier on 26.8.3.
+
+- **Compatibility:** now built and pinned against Keycloak 26.8.3. Keycloak 26.8.2 is no longer
+  supported by this artifact.
+- **Forgot-password user:** a user picked on the "forgot password" screen restarts the flow, as
+  stock `UsernamePasswordForm` does in 26.8.3, instead of being cleared in place.
+- **Hint or submitted username that must pick a provider:** the user is never selected. The form
+  (with the hint filled in, or the choose-a-provider message) is shown from the same request, and
+  the brute-force and enabled-user checks still run first. The remembered-provider redirect is
+  unchanged.
+- **Re-authentication with a hint for someone else (`prompt=login`, `max_age`):** the signed-in user
+  stays selected, so the hinted user can no longer be selected in their place. The username form is
+  shown with the hint filled in, rendered as for a flow with no user (every provider button, or the
+  hinted user's linked ones first when the event listener is on; no passkey prompt; the signed-in
+  user's name is not shown). Nobody is redirected from this form, which differs from 0.5.2 to 0.6.0
+  for a hinted user with one provider or a remembered one: the flow could not finish as that user.
+  A username for someone else submitted on it ends on Keycloak's "already authenticated as
+  different user" page (event `DIFFERENT_USER_AUTHENTICATED`) instead of stock's "Invalid email or
+  password". A username for the signed-in user goes on as before.
+
 ## [0.6.0] - 2026-12-08
 
 - **Remembered provider:** a new event listener, `idp-discovery`, stores the identity provider of

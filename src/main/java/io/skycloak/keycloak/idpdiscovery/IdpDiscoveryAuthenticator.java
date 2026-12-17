@@ -1,6 +1,7 @@
 package io.skycloak.keycloak.idpdiscovery;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
@@ -17,17 +18,22 @@ import org.keycloak.authentication.authenticators.broker.util.SerializedBrokered
 import org.keycloak.authentication.authenticators.browser.IdentityProviderAuthenticator;
 import org.keycloak.authentication.authenticators.browser.UsernamePasswordForm;
 import org.keycloak.authentication.authenticators.resetcred.ResetCredentialChooseUser;
+import org.keycloak.authentication.authenticators.util.AuthenticatorUtils;
+import org.keycloak.events.Errors;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.IdentityProviderModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.ModelDuplicateException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.SubjectCredentialManager;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
 import org.keycloak.models.credential.WebAuthnCredentialModel;
+import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.services.ErrorPage;
 import org.keycloak.services.managers.AuthenticationManager;
 import org.keycloak.services.messages.Messages;
 import org.keycloak.sessions.AuthenticationSessionModel;
@@ -92,26 +98,29 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     @Override
     public void authenticate(AuthenticationFlowContext context) {
-        clearUserIfComingFromResetPassword(context);
+        if (resetFlowIfComingFromResetPassword(context)) {
+            return;
+        }
 
         if (context.getUser() != null) {
             if (!isBrokeredIn(context) && hintNamesAnotherUser(context)) {
                 // The cookie step set the signed-in user (prompt=login or max_age), but the
                 // hint names someone else: that user's provider is the wrong place to send
-                // this person. Drop it and treat the hint as typed. Checked on every pass, so
-                // a restarted flow (hint already tried) gets the username form, not a redirect.
-                context.clearUser();
-            } else {
-                // A pre-set context user here almost always means we're continuing right
-                // after that same user brokered in via an IdP (post-broker-login, or a
-                // step-up re-auth in the same session). Redirecting straight back to it
-                // would loop. Stock UsernameForm.authenticate() guards this exact case by
-                // filtering the just-used IdP (BROKERED_CONTEXT_NOTE) out of the user's
-                // linked-broker set before deciding whether to short-circuit; mirror that
-                // here before picking a redirect target.
-                redirectOrContinue(context, false, brokeredIdpAlias(context));
+                // this person. Keycloak keeps the selected user for the whole authentication
+                // session, so the hinted user cannot be selected in its place: show the
+                // username form with the hint filled in instead. Checked on every pass.
+                showUsernameFormForHintedUser(context);
                 return;
             }
+            // A pre-set context user here almost always means we're continuing right
+            // after that same user brokered in via an IdP (post-broker-login, or a
+            // step-up re-auth in the same session). Redirecting straight back to it
+            // would loop. Stock UsernameForm.authenticate() guards this exact case by
+            // filtering the just-used IdP (BROKERED_CONTEXT_NOTE) out of the user's
+            // linked-broker set before deciding whether to short-circuit; mirror that
+            // here before picking a redirect target.
+            redirectOrContinue(context, false, brokeredIdpAlias(context));
+            return;
         }
 
         if (tryLoginHint(context)) {
@@ -125,12 +134,13 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     }
 
     /**
-     * Treats a {@code login_hint} on the first request as the submitted username. It goes
-     * through the same {@code validateUser} as the form, so brute-force and enabled-user
-     * checks apply. An unknown or disabled user is detected before the validation runs, so no
-     * error is prepared for the form: the flow shows the username form with the hint filled in.
-     * The same goes for a user who would be left at a password step with nothing to check (see
-     * {@link #mustChooseAProvider}).
+     * Treats a {@code login_hint} on the first request as the submitted username. A user who can
+     * go on is validated through the same {@code validateUser} as the form, so brute-force and
+     * enabled-user checks apply. An unknown or disabled user is detected before the validation runs,
+     * so no error is prepared for the form: the flow shows the username form with the hint filled in.
+     * A user who would be left at a password step with nothing to check (see
+     * {@link #mustChooseAProvider}) is not validated or selected: only the {@code enabledUser}
+     * check runs, before any remembered provider is used, and the form is shown if it fails.
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
@@ -145,34 +155,34 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return false;
         }
 
-        MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
-        formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
-        if (!validateUser(context, formData)) {
-            return false;
-        }
-
-        List<String> linked = linkedAliases(context.getSession(), context.getRealm(), context.getUser());
+        // Decided on the hinted user before anything is selected: Keycloak keeps the selected
+        // user for the rest of the authentication session, so a user chosen here and then not
+        // wanted could only be dropped by restarting the flow.
+        List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
         LinkedIdentityProviderSelection selection = selectLinkedIdentityProvider(linked, null);
-        if (mustChooseAProvider(context.getUser(), selection)) {
+        if (mustChooseAProvider(hinted, selection)) {
             // Both the remembered provider and the provider list are opt-in: a realm turns them on
-            // by adding the event listener.
-            if (!listenerEnabled(context.getRealm())) {
-                context.clearUser();
+            // by adding the event listener. The brute-force and enabled-user checks still apply.
+            if (!listenerEnabled(context.getRealm()) || !enabledUser(context, hinted)) {
                 return false;
             }
-            String remembered = rememberedProvider(context, linked);
+            String remembered = rememberedProvider(context, hinted, linked);
             if (remembered != null) {
-                // Tried at most once per authentication session, like the hint itself. The user is
-                // cleared first: back on this step (the provider failed or was cancelled) the hint
-                // is spent and the person gets the form to pick another, rather than going on as
-                // this user to a password step they cannot pass.
-                context.clearUser();
+                // Tried at most once per authentication session, like the hint itself. Back on this
+                // step (the provider failed or was cancelled) the hint is spent and the person gets
+                // the form to pick another, rather than going on as this user to a password step
+                // they cannot pass.
                 context.getAuthenticationSession().setClientNote(REMEMBERED_REDIRECT_NOTE, remembered);
                 idpRedirect.accept(context, remembered);
                 return true;
             }
             hintedUserProviders = linked;
-            context.clearUser();
+            return false;
+        }
+
+        MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
+        formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
+        if (!validateUser(context, formData)) {
             return false;
         }
 
@@ -181,13 +191,45 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     }
 
     /**
-     * The linked provider the flow user last signed in with, if it is still linked. Not offered on a
+     * The username form for a {@code login_hint} that names someone other than the user the flow
+     * already selected. That user stays selected, and nothing is redirected: the hinted user can be
+     * neither selected nor sent to a provider on their behalf. Lists the hinted user's linked
+     * providers the way {@link #tryLoginHint} does when the realm turned that on.
+     *
+     * <p>The form is rendered as for a flow with no user. Left with the selected user, it would list
+     * only that user's providers and name them on the page, and the passkey prompt would be limited
+     * to their credentials. The passkey prompt is left out altogether: a passkey of the hinted user
+     * could not finish this flow either.
+     */
+    private void showUsernameFormForHintedUser(AuthenticationFlowContext context) {
+        AuthenticationSessionModel authSession = context.getAuthenticationSession();
+        String hint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM).trim();
+
+        UserModel hinted = findHintedUser(context, hint);
+        if (hinted != null && listenerEnabled(context.getRealm()) && canSignIn(context, hinted)) {
+            List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
+            if (mustChooseAProvider(hinted, selectLinkedIdentityProvider(linked, null))) {
+                hintedUserProviders = linked;
+            }
+        }
+
+        LoginFormsProvider forms = usernameStepForm(context);
+        if (hintedUserProviders != null) {
+            forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
+        }
+        MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
+        formData.add(AuthenticationManager.FORM_USERNAME, hint);
+        context.challenge(forms.setFormData(formData).createLoginUsername());
+    }
+
+    /**
+     * The linked provider the hinted user last signed in with, if it is still linked. Not offered on a
      * {@code prompt=login} request when that provider is the one that last signed someone else in
      * for this user's hint: a client that got the wrong account retries with {@code prompt=login},
      * and sending it back would return the same wrong account.
      */
-    private static String rememberedProvider(AuthenticationFlowContext context, List<String> linked) {
-        UserModel user = context.getUser();
+    private static String rememberedProvider(AuthenticationFlowContext context, UserModel user,
+            List<String> linked) {
         String last = user.getFirstAttribute(LAST_PROVIDER_ATTRIBUTE);
         if (last == null || !linked.contains(last)) {
             return null;
@@ -199,6 +241,14 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return null;
         }
         return last;
+    }
+
+    /**
+     * The checks of {@code enabledUser} without its error event and forced error challenge, for a form
+     * that is shown whatever the answer.
+     */
+    private static boolean canSignIn(AuthenticationFlowContext context, UserModel user) {
+        return user.isEnabled() && AuthenticatorUtils.getDisabledByBruteForceEventError(context, user) == null;
     }
 
     private static boolean listenerEnabled(RealmModel realm) {
@@ -291,11 +341,35 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         }
 
         // This is the same passkey submission branch used by UsernamePasswordForm
-        // (and therefore UsernameForm) in Keycloak 26.8.2.
+        // (and therefore UsernameForm) in Keycloak 26.8.3.
         if (webauthnAuth != null && webauthnAuth.isPasskeysEnabled()
                 && (formData.containsKey(WebAuthnConstants.AUTHENTICATOR_DATA)
                 || formData.containsKey(WebAuthnConstants.ERROR))) {
             webauthnAuth.action(context);
+            return;
+        }
+
+        // A user who must pick a provider is not selected: Keycloak keeps the selected user for the
+        // rest of the authentication session, so one chosen here could only be dropped by restarting
+        // the flow, which would lose the typed username and this message.
+        UserModel typed = findTypedUser(context, formData);
+        UserModel selected = context.getUser();
+        if (typed != null && selected != null && !Objects.equals(typed.getId(), selected.getId())) {
+            // A re-authentication form that took a username for someone else (see
+            // showUsernameFormForHintedUser). The selected user cannot be replaced, and stock would
+            // answer "Invalid email or password"; this is the page Keycloak shows when a login
+            // finishes as someone other than the session's user, which a login theme can give a
+            // log-out button.
+            context.getEvent().user(typed).error(Errors.DIFFERENT_USER_AUTHENTICATED);
+            context.forceChallenge(ErrorPage.error(context.getSession(), context.getAuthenticationSession(),
+                    Response.Status.BAD_REQUEST, Messages.DIFFERENT_USER_AUTHENTICATED, selected.getUsername()));
+            return;
+        }
+        if (typed != null && mustChooseAProvider(typed, selectLinkedIdentityProvider(
+                linkedAliases(context.getSession(), context.getRealm(), typed), null))) {
+            if (enabledUser(context, typed)) {
+                context.challenge(usernameForm(usernameStepForm(context), formData, CHOOSE_PROVIDER_MESSAGE));
+            }
             return;
         }
 
@@ -306,15 +380,25 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
-        LinkedIdentityProviderSelection selection =
-                linkedIdentityProviderSelection(context.getSession(), context.getRealm(), context.getUser(), null);
-        if (mustChooseAProvider(context.getUser(), selection)) {
-            context.clearUser();
-            context.challenge(usernameForm(context, formData, CHOOSE_PROVIDER_MESSAGE));
-            return;
-        }
+        advance(context, true, linkedIdentityProviderSelection(
+                context.getSession(), context.getRealm(), context.getUser(), null));
+    }
 
-        advance(context, true, selection);
+    /**
+     * The user a submitted username names, found the way stock does, or null when none was typed or
+     * none matches. Selects nothing and records nothing.
+     */
+    private static UserModel findTypedUser(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
+        String username = formData.getFirst(AuthenticationManager.FORM_USERNAME);
+        if (username == null || username.isBlank() || AuthenticatorUtils.isUsernameTooLong(username.trim())) {
+            return null;
+        }
+        try {
+            return KeycloakModelUtils.findUserByNameOrEmail(context.getSession(), context.getRealm(), username.trim());
+        } catch (ModelDuplicateException e) {
+            // Left to validateUser, which answers it the stock way.
+            return null;
+        }
     }
 
     @Override
@@ -322,12 +406,25 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (hintedUserProviders != null) {
             context.form().setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
         }
-        return usernameForm(context, formData, null);
+        return usernameForm(context.form(), formData, null);
     }
 
-    private static Response usernameForm(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
+    /**
+     * The form for the username step. When the flow has a selected user (a re-authentication) it is
+     * rendered as for a flow with none: left with that user, it would list only their providers, name
+     * them on the page and limit the passkey prompt to their credentials. The username on it is typed,
+     * not the selected user's, so the stock password step note is dropped too.
+     */
+    private static LoginFormsProvider usernameStepForm(AuthenticationFlowContext context) {
+        if (context.getUser() == null) {
+            return context.form();
+        }
+        context.getAuthenticationSession().removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        return context.form().setUser(null).setAuthContext(null);
+    }
+
+    private static Response usernameForm(LoginFormsProvider forms, MultivaluedMap<String, String> formData,
             String info) {
-        LoginFormsProvider forms = context.form();
         if (!formData.isEmpty()) {
             forms.setFormData(formData);
         }
@@ -351,22 +448,26 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     /**
      * A user picked on the unauthenticated "forgot password" screen must not be
-     * inherited by the login step as an already-resolved identity. Keycloak 26.7.x
-     * added this same clear at the top of {@code UsernamePasswordForm.authenticate},
-     * where it is private; because this class short-circuits on a pre-set user
+     * inherited by the login step as an already-resolved identity. Keycloak 26.8.3
+     * restarts the flow for it, in {@code UsernamePasswordForm.authenticate}, where
+     * the check is private; because this class short-circuits on a pre-set user
      * before delegating to {@code super}, that guard would otherwise never run on
      * the branch that skips the username form.
+     *
+     * @return {@code true} when the flow was restarted and this step must return
      */
-    private static void clearUserIfComingFromResetPassword(AuthenticationFlowContext context) {
+    private static boolean resetFlowIfComingFromResetPassword(AuthenticationFlowContext context) {
         AuthenticationSessionModel authSession = context.getAuthenticationSession();
         if (!isResetPasswordUser(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN))) {
-            return;
+            return false;
         }
-        context.clearUser();
+        // Removed first: a note that survived the restart would restart this step again.
         authSession.removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
+        context.resetFlow();
+        return true;
     }
 
-    /** Split out from {@link #clearUserIfComingFromResetPassword} so it is unit-testable. */
+    /** Split out from {@link #resetFlowIfComingFromResetPassword} so it is unit-testable. */
     static boolean isResetPasswordUser(String authNoteValue) {
         return "true".equals(authNoteValue);
     }

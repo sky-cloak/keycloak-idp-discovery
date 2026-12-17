@@ -9,7 +9,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
@@ -19,7 +18,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
@@ -34,6 +32,7 @@ import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticato
 import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginConstants;
 import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
+import org.keycloak.events.Errors;
 import org.keycloak.events.EventBuilder;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.http.HttpRequest;
@@ -52,6 +51,8 @@ import org.keycloak.models.UserProvider;
 import org.keycloak.models.credential.PasswordCredentialModel;
 import org.keycloak.models.credential.WebAuthnCredentialModel;
 import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+import org.keycloak.services.ErrorPage;
+import org.keycloak.services.messages.Messages;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 class IdpDiscoveryAuthenticatorTest {
@@ -220,7 +221,7 @@ class IdpDiscoveryAuthenticatorTest {
 
         assertFalse(authenticator.tryLoginHint(context));
 
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
         verify(redirect, never()).accept(any(), anyString());
@@ -232,7 +233,7 @@ class IdpDiscoveryAuthenticatorTest {
                 new FederatedIdentityModel("google", "google-id", "person@example.test"),
                 new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
         userHasLocalCredentials(false, false);
-        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        noUserSelectedOnTheFlow();
         LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
         Response usernameForm = mock(Response.class);
         when(form.createLoginUsername()).thenReturn(usernameForm);
@@ -244,24 +245,44 @@ class IdpDiscoveryAuthenticatorTest {
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(form, never()).setError(anyString(), any(Object[].class));
         verify(form, never()).setInfo(anyString(), any(Object[].class));
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
         verify(redirect, never()).accept(any(), anyString());
     }
 
-    /** The context has no user until the validation sets one, and none again after clearUser. */
-    private void flowUserSetByValidationAndClearedByClearUser(IdpDiscoveryAuthenticator authenticator) {
-        AtomicBoolean userSet = new AtomicBoolean(false);
-        when(context.getUser()).thenAnswer(call -> userSet.get() ? user : null);
-        doAnswer(call -> {
-            userSet.set(true);
-            return true;
-        }).when(authenticator).validateUser(any(), any());
-        doAnswer(call -> {
-            userSet.set(false);
-            return null;
-        }).when(context).clearUser();
+    /**
+     * The flow has no selected user, and the user must stay that way: Keycloak 26.8.3 keeps the
+     * selected user for the rest of the authentication session, so a user chosen and then not wanted
+     * could only be dropped by restarting the flow. These paths decide before selecting.
+     */
+    private void noUserSelectedOnTheFlow() {
+        when(context.getUser()).thenReturn(null);
+    }
+
+    private void verifyNoUserWasSelectedOrCleared(IdpDiscoveryAuthenticator authenticator) {
+        verify(authenticator, never()).validateUser(any(), any());
+        verify(context, never()).setUser(any());
+        verify(context, never()).clearUser();
+        verify(context, never()).resetFlow();
+    }
+
+    /** Wires what Keycloak's enabled-user check needs to find {@code user} temporarily locked out. */
+    private EventBuilder userIsLockedByBruteForce() {
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(protector.isTemporarilyDisabled(session, realm, user)).thenReturn(true);
+        when(context.getProtector()).thenReturn(protector);
+        return failedChecksAreWired();
+    }
+
+    private EventBuilder failedChecksAreWired() {
+        AuthenticationExecutionModel execution = mock(AuthenticationExecutionModel.class);
+        when(execution.getId()).thenReturn("execution-id");
+        when(context.getExecution()).thenReturn(execution);
+        EventBuilder event = mock(EventBuilder.class, RETURNS_SELF);
+        when(context.getEvent()).thenReturn(event);
+        return event;
     }
 
     private void submitUsername(String username) {
@@ -270,6 +291,7 @@ class IdpDiscoveryAuthenticatorTest {
         submitted.add("username", username);
         when(request.getDecodedFormParameters()).thenReturn(submitted);
         when(context.getHttpRequest()).thenReturn(request);
+        when(users.getUserByEmail(realm, username)).thenReturn(user);
     }
 
     @Test
@@ -286,13 +308,94 @@ class IdpDiscoveryAuthenticatorTest {
 
         authenticator.action(context);
 
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(context).challenge(usernameForm);
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
         verify(form, never()).setError(anyString(), any(Object[].class));
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void theChooseAProviderFormForTheSelectedUsersOwnUsernameIsRenderedWithoutThatUser() {
+        // The signed-in user who must pick a provider types their own username on the re-authentication
+        // form: it is rendered like the hint form, not with the selected user still on it.
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        submitUsername("person@example.test");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(form).setUser(null);
+        verify(form).setAuthContext(null);
+        verify(authSession).removeAuthNote(IdpDiscoveryAuthenticator.USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+        verify(context).challenge(any(Response.class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
+    }
+
+    @Test
+    void theChooseAProviderFormWithNoSelectedUserIsLeftAsStockBuildsIt() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(form, never()).setUser(any());
+        verify(form, never()).setAuthContext(any());
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+    }
+
+    @Test
+    void aSubmittedUsernameForALockedUserWhoMustPickAProviderDoesNotShowTheChooseAProviderForm() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        EventBuilder event = userIsLockedByBruteForce();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(event).error(Errors.USER_TEMPORARILY_DISABLED);
+        verify(context).forceChallenge(any(Response.class));
+        verify(context, never()).challenge(any(Response.class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aSubmittedUsernameForADisabledUserWhoMustPickAProviderDoesNotShowTheChooseAProviderForm() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        when(user.isEnabled()).thenReturn(false);
+        EventBuilder event = failedChecksAreWired();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(event).error(Errors.USER_DISABLED);
+        verify(context).forceChallenge(any(Response.class));
+        verify(context, never()).challenge(any(Response.class));
+        verify(form, never()).setInfo(anyString(), any(Object[].class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(redirect, never()).accept(any(), anyString());
     }
 
@@ -464,6 +567,7 @@ class IdpDiscoveryAuthenticatorTest {
     /**
      * prompt=login with a live SSO session for another person: the cookie step sets the SSO user on
      * the flow, and the hint names someone else with several providers and no local credential.
+     * That user stays selected for the whole authentication session.
      */
     private IdpDiscoveryAuthenticator ssoUserSetAndHintNamesSomeoneElse() {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
@@ -474,18 +578,7 @@ class IdpDiscoveryAuthenticatorTest {
         when(ssoUser.getId()).thenReturn("sso-user");
         when(users.getFederatedIdentitiesStream(realm, ssoUser)).thenAnswer(
                 call -> Stream.of(new FederatedIdentityModel("google", "sso-google-id", "sso@example.test")));
-        AtomicBoolean ssoUserSet = new AtomicBoolean(true);
-        AtomicBoolean hintedUserSet = new AtomicBoolean(false);
-        when(context.getUser()).thenAnswer(call -> ssoUserSet.get() ? ssoUser : hintedUserSet.get() ? user : null);
-        doAnswer(call -> {
-            hintedUserSet.set(true);
-            return true;
-        }).when(authenticator).validateUser(any(), any());
-        doAnswer(call -> {
-            ssoUserSet.set(false);
-            hintedUserSet.set(false);
-            return null;
-        }).when(context).clearUser();
+        when(context.getUser()).thenReturn(ssoUser);
         return authenticator;
     }
 
@@ -500,11 +593,113 @@ class IdpDiscoveryAuthenticatorTest {
         authenticator.authenticate(context);
 
         verify(redirect, never()).accept(any(), anyString());
-        verify(authenticator).tryLoginHint(context);
+        verify(authenticator, never()).tryLoginHint(any());
         verify(context).challenge(usernameForm);
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(context, never()).success(any(String.class));
         verify(context, never()).success();
+        verifyNoUserWasSelectedOrCleared(authenticator);
+    }
+
+    @Test
+    void theFormForAHintAboutSomeoneElseIsRenderedWithoutTheSsoUser() {
+        // Left with the selected user, Keycloak lists only that user's providers on the form, names
+        // them on the page and limits the passkey prompt to their credentials.
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(form).setUser(null);
+        verify(form).setAuthContext(null);
+        verify(authSession).removeAuthNote(IdpDiscoveryAuthenticator.USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+    }
+
+    @Test
+    void theFormForAHintAboutSomeoneElseListsTheirProvidersWhenTheRealmTurnedThatOn() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        realmHasTheListener(true);
+        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn("github");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
+        // Even the remembered provider: the selected user cannot be replaced, so nobody is sent on.
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void theFormForAHintAboutSomeoneElseRecordsNoErrorAndForcesNoChallengeForALockedUser() {
+        // The checks only decide whether to list the hinted user's providers: the error event and the
+        // forced error challenge of the enabled-user check belong to a sign-in attempt, not to a form
+        // that is shown regardless.
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        realmHasTheListener(true);
+        EventBuilder event = userIsLockedByBruteForce();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(context).challenge(any(Response.class));
+        verify(context, never()).forceChallenge(any());
+        verify(event, never()).error(anyString());
+        verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
+                IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
+    }
+
+    @Test
+    void theFormForAHintAboutSomeoneElseListsTheirProvidersWithoutSideEffectsWhenBruteForceIsOnAndTheyAreNotLocked() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        realmHasTheListener(true);
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(context.getProtector()).thenReturn(protector);
+        EventBuilder event = failedChecksAreWired();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
+        verify(context, never()).forceChallenge(any());
+        verify(event, never()).error(anyString());
+    }
+
+    @Test
+    void aUsernameForSomeoneElseThanTheSelectedUserShowsTheDifferentUserPage() {
+        // The form shown for a hint about someone else, submitted: the selected user cannot be
+        // replaced, and the answer is the page the theme gives a log-out button.
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        when(ssoUser.getUsername()).thenReturn("sso-username");
+        submitUsername("person@example.test");
+        EventBuilder event = mock(EventBuilder.class, RETURNS_SELF);
+        when(context.getEvent()).thenReturn(event);
+        Response page = mock(Response.class);
+
+        try (MockedStatic<ErrorPage> errorPage = mockStatic(ErrorPage.class)) {
+            errorPage.when(() -> ErrorPage.error(session, authSession, Response.Status.BAD_REQUEST,
+                    Messages.DIFFERENT_USER_AUTHENTICATED, "sso-username")).thenReturn(page);
+
+            authenticator.action(context);
+        }
+
+        verify(event).error(Errors.DIFFERENT_USER_AUTHENTICATED);
+        verify(context).forceChallenge(page);
+        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(context, never()).success(any(String.class));
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aUsernameForTheSelectedUserGoesOnAsBefore() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true);
+        userHasLocalCredentials(true, false);
+        submitUsername("person@example.test");
+
+        authenticator.action(context);
+
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(context, never()).forceChallenge(any());
     }
 
     @Test
@@ -534,9 +729,8 @@ class IdpDiscoveryAuthenticatorTest {
 
         authenticator.authenticate(context);
 
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(redirect, never()).accept(any(), anyString());
-        verify(authenticator, never()).validateUser(any(), any());
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(context, never()).success();
     }
@@ -549,9 +743,8 @@ class IdpDiscoveryAuthenticatorTest {
 
         authenticator.authenticate(context);
 
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(redirect, never()).accept(any(), anyString());
-        verify(authenticator, never()).validateUser(any(), any());
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
         verify(context, never()).success();
     }
@@ -599,17 +792,22 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
-    void aUserChosenOnTheForgotPasswordScreenIsClearedBeforeTheHintIsTried() {
+    void aUserChosenOnTheForgotPasswordScreenRestartsTheFlowBeforeAnythingElse() {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true);
         when(authSession.getAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN)).thenReturn("true");
-        when(context.getUser()).thenReturn(null, user);
 
         authenticator.authenticate(context);
 
-        verify(context).clearUser();
-        verify(authSession).removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
-        verify(authenticator).tryLoginHint(context);
-        verify(context).success(PasswordCredentialModel.TYPE);
+        // The note goes first: were it to survive the restart, this step would restart the flow again.
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(authSession, context);
+        order.verify(authSession).removeAuthNote(ResetCredentialChooseUser.RESET_CREDENTIAL_USER_CHOSEN);
+        order.verify(context).resetFlow();
+        verify(context, never()).clearUser();
+        verify(authenticator, never()).tryLoginHint(any());
+        verify(redirect, never()).accept(any(), anyString());
+        verify(context, never()).success();
+        verify(context, never()).success(any(String.class));
+        verify(context, never()).challenge(any());
     }
 
     // Remembered provider: a hinted user with several linked providers and no local credential.
@@ -646,9 +844,24 @@ class IdpDiscoveryAuthenticatorTest {
 
         verify(redirect).accept(context, "github");
         verify(authSession).setClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE, "github");
-        // Cleared, so coming back from the provider (an error, a cancel) shows the form instead
-        // of continuing this user to a password step they cannot pass.
-        verify(context).clearUser();
+        // Never selected, so coming back from the provider (an error, a cancel) shows the form
+        // instead of continuing this user to a password step they cannot pass.
+        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(context, never()).success(any(String.class));
+    }
+
+    @Test
+    void aLockedHintedUserIsNotSentToTheRememberedProvider() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        userIsLockedByBruteForce();
+        usernameFormShown();
+
+        assertFalse(authenticator.tryLoginHint(context));
+
+        verify(redirect, never()).accept(any(), anyString());
+        verify(authSession, never()).setClientNote(
+                org.mockito.ArgumentMatchers.eq(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE), anyString());
+        verifyNoUserWasSelectedOrCleared(authenticator);
         verify(context, never()).success(any(String.class));
     }
 
@@ -659,13 +872,13 @@ class IdpDiscoveryAuthenticatorTest {
         assertFalse(authenticator.tryLoginHint(context));
 
         verify(redirect, never()).accept(any(), anyString());
-        verify(context).clearUser();
+        verifyNoUserWasSelectedOrCleared(authenticator);
     }
 
     @Test
     void withoutARememberedProviderTheFormListsTheUsersLinkedProviders() {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential(null);
-        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        noUserSelectedOnTheFlow();
         LoginFormsProvider form = usernameFormShown();
 
         authenticator.authenticate(context);
@@ -692,7 +905,7 @@ class IdpDiscoveryAuthenticatorTest {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
         promptLogin();
         wrongAccountCameFrom("google");
-        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        noUserSelectedOnTheFlow();
         LoginFormsProvider form = usernameFormShown();
 
         authenticator.authenticate(context);
@@ -752,7 +965,7 @@ class IdpDiscoveryAuthenticatorTest {
     void withoutTheListenerOnTheRealmNothingRememberedIsUsedAndNoListIsShown() {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
         realmHasTheListener(false);
-        flowUserSetByValidationAndClearedByClearUser(authenticator);
+        noUserSelectedOnTheFlow();
         LoginFormsProvider form = usernameFormShown();
 
         authenticator.authenticate(context);

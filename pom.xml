@@ -6,7 +6,7 @@
 
     <groupId>io.skycloak.keycloak</groupId>
     <artifactId>keycloak-idp-discovery</artifactId>
-    <version>0.6.0</version>
+    <version>0.7.0</version>
     <packaging>jar</packaging>
 
     <name>Keycloak IdP Discovery</name>
@@ -28,11 +28,15 @@
              extends Keycloak's internal implementation classes, not just the public
              SPI, so other 26.x versions are not expected to compile without changes
              (confirmed: 26.2.0 does not). See VERSIONING.md. -->
-        <keycloak.version>26.8.2</keycloak.version>
+        <keycloak.version>26.8.3</keycloak.version>
 
         <jakarta.ws.rs.version>3.1.0</jakarta.ws.rs.version>
         <junit.version>5.10.2</junit.version>
         <mockito.version>5.11.0</mockito.version>
+        <testcontainers.version>2.0.5</testcontainers.version>
+
+        <!-- The jar the integration test loads into Keycloak; override to test another build. -->
+        <it.provider.jar>${project.build.directory}/${project.build.finalName}.jar</it.provider.jar>
     </properties>
 
     <dependencies>
@@ -81,6 +85,13 @@
             <version>${mockito.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- Integration test: a real Keycloak in Docker (see IdpDiscoveryKeycloakIT). -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers</artifactId>
+            <version>${testcontainers.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -91,6 +102,26 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
+            </plugin>
+            <!-- *IT classes run after package, against the built jar: mvn verify (-DskipITs to skip). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <keycloak.version>${keycloak.version}</keycloak.version>
+                        <provider.jar>${it.provider.jar}</provider.jar>
+                    </systemPropertyVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
