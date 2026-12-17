@@ -3,6 +3,8 @@
   "enabled": true,
   "sslRequired": "none",
   "loginWithEmailAllowed": true,
+  "resetPasswordAllowed": true,
+  "smtpServer": {"host": "mail", "port": "1025", "from": "no-reply@example.test", "auth": "false", "ssl": "false", "starttls": "false"},
   "eventsListeners": ["jboss-logging", "idp-discovery"],
   "browserFlow": "idp-discovery-browser",
   "clients": [

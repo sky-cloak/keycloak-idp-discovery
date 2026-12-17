@@ -2,6 +2,7 @@ package io.skycloak.keycloak.idpdiscovery;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
@@ -34,9 +36,12 @@ import org.testcontainers.utility.MountableFile;
  * tests mock the flow context, so they cannot see how Keycloak itself treats the selected user: a
  * change there once passed them while the flow failed on a real server.
  *
- * <p>Runs in {@code mvn verify} and needs Docker; skip it with {@code -DskipITs}. The realm is
+ * <p>Runs in {@code mvn verify} and needs Docker; skip it with {@code -DskipITs}. The Keycloak
+ * version and the jar come from the {@code keycloak.version} and {@code provider.jar} system
+ * properties, which the build sets; there is no default to fall out of step with the pom. The realm is
  * {@code it/realm.json}: a split flow (cookie, then this authenticator and a password step), two
  * providers, and four users (alice has a password; bob, carol and dave have only linked providers).
+ * Forgot password is on, with a mail sink behind it, so the reset flow can run to its end.
  */
 class IdpDiscoveryKeycloakIT {
 
@@ -45,19 +50,35 @@ class IdpDiscoveryKeycloakIT {
     private static final Pattern USERNAME_INPUT = Pattern.compile("<input[^>]*name=\"username\"[^>]*>");
     private static final Pattern VALUE = Pattern.compile("\\svalue=\"([^\"]*)\"");
 
+    private static Network network;
+    private static GenericContainer<?> mail;
     private static GenericContainer<?> keycloak;
     private static String baseUrl;
+    private static String mailUrl;
 
     private Browser browser;
 
     @BeforeAll
     static void startKeycloak() {
-        Path jar = Path.of(System.getProperty("provider.jar", "target/keycloak-idp-discovery.jar"))
-                .toAbsolutePath();
+        String jarPath = System.getProperty("provider.jar");
+        assertNotNull(jarPath, "set the provider.jar system property (the build does)");
+        Path jar = Path.of(jarPath).toAbsolutePath();
         assertTrue(Files.isRegularFile(jar), "provider jar is not built: " + jar);
-        String version = System.getProperty("keycloak.version", "26.8.3");
+        String version = System.getProperty("keycloak.version");
+        assertNotNull(version, "set the keycloak.version system property (the build does)");
+
+        network = Network.newNetwork();
+        // The realm's mail server is "mail:1025".
+        mail = new GenericContainer<>(DockerImageName.parse("ghcr.io/axllent/mailpit:v1.21"))
+                .withNetwork(network)
+                .withNetworkAliases("mail")
+                .withExposedPorts(8025)
+                .waitingFor(Wait.forHttp("/api/v1/info").forPort(8025).forStatusCode(200));
+        mail.start();
+        mailUrl = "http://" + mail.getHost() + ":" + mail.getMappedPort(8025);
 
         keycloak = new GenericContainer<>(DockerImageName.parse("quay.io/keycloak/keycloak:" + version))
+                .withNetwork(network)
                 .withCopyFileToContainer(MountableFile.forHostPath(jar),
                         "/opt/keycloak/providers/keycloak-idp-discovery.jar")
                 .withCopyFileToContainer(MountableFile.forClasspathResource("it/realm.json"),
@@ -76,6 +97,12 @@ class IdpDiscoveryKeycloakIT {
     static void stopKeycloak() {
         if (keycloak != null) {
             keycloak.stop();
+        }
+        if (mail != null) {
+            mail.stop();
+        }
+        if (network != null) {
+            network.close();
         }
     }
 
@@ -192,12 +219,66 @@ class IdpDiscoveryKeycloakIT {
         assertTrue(page.body().contains(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE), "expected the message");
     }
 
+    @Test
+    void aUserChosenOnTheForgotPasswordScreenIsNotCarriedIntoTheLoginStep() throws Exception {
+        // The username step has no forgot-password link, so open the reset screen in the same
+        // authentication session by hand. Choosing a user there sets that user on the session; going
+        // back to login must then restart the flow instead of reusing them.
+        Page username = browser.get(authUrl("forgot"));
+        assertEquals(200, username.status());
+        Page reset = browser.get(resetCredentialsUrl(username));
+        assertEquals(200, reset.status());
+        String backToLogin = reset.linkTo("login-actions/authenticate");
+
+        Page sent = browser.post(reset, Map.of("username", "alice"));
+        assertEquals(200, sent.status());
+        assertTrue(mailArrivedFor("alice@example.test"), "the reset email was not sent");
+
+        Page login = browser.get(backToLogin);
+
+        assertEquals(200, login.status());
+        assertEquals("", login.usernameValue());
+        assertFalse(login.body().contains("type=\"password\""), "alice must not be carried to the password step");
+        Page password = browser.post(login, Map.of("username", "alice"));
+        assertEquals(200, password.status());
+        assertTrue(password.body().contains("type=\"password\""), "expected the password step");
+        Page done = browser.post(password, Map.of("password", "alice-pw"));
+        assertEquals(302, done.status());
+        assertTrue(done.location().startsWith(CLIENT_REDIRECT + "?"), done.location());
+    }
+
+    /** The reset-credentials URL of the authentication session the given login page belongs to. */
+    private static String resetCredentialsUrl(Page loginPage) {
+        Map<String, String> query = new LinkedHashMap<>();
+        for (String pair : URI.create(loginPage.formAction()).getRawQuery().split("&")) {
+            int equals = pair.indexOf('=');
+            query.put(pair.substring(0, equals), pair.substring(equals + 1));
+        }
+        return baseUrl + "/realms/idp-it/login-actions/reset-credentials?client_id=it-client&tab_id="
+                + query.get("tab_id") + "&client_data=" + query.get("client_data");
+    }
+
+    private static boolean mailArrivedFor(String address) throws IOException, InterruptedException {
+        HttpResponse<String> messages = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create(mailUrl + "/api/v1/messages")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return messages.body().contains("\"Address\":\"" + address + "\"");
+    }
+
     private record Page(int status, String location, String body) {
 
         String formAction() {
             Matcher form = FORM_ACTION.matcher(body);
             assertTrue(form.find(), "no form on the page (status " + status + ")");
             return unescape(form.group(1));
+        }
+
+        /** The absolute URL of the first link whose target contains {@code part}. */
+        String linkTo(String part) {
+            Matcher link = Pattern.compile("href=\"([^\"]*" + Pattern.quote(part) + "[^\"]*)\"").matcher(body);
+            assertTrue(link.find(), "no link to " + part + " on the page (status " + status + ")");
+            String href = unescape(link.group(1));
+            return href.startsWith("/") ? baseUrl + href : href;
         }
 
         String usernameValue() {
