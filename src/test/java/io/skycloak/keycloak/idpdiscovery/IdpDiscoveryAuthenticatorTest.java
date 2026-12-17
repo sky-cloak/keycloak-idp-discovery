@@ -319,6 +319,44 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
+    void theChooseAProviderFormForTheSelectedUsersOwnUsernameIsRenderedWithoutThatUser() {
+        // The signed-in user who must pick a provider types their own username on the re-authentication
+        // form: it is rendered like the hint form, not with the selected user still on it.
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        submitUsername("person@example.test");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(form).setUser(null);
+        verify(form).setAuthContext(null);
+        verify(authSession).removeAuthNote(IdpDiscoveryAuthenticator.USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+        verify(context).challenge(any(Response.class));
+        verifyNoUserWasSelectedOrCleared(authenticator);
+    }
+
+    @Test
+    void theChooseAProviderFormWithNoSelectedUserIsLeftAsStockBuildsIt() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "google-id", "person@example.test"),
+                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(form, never()).setUser(any());
+        verify(form, never()).setAuthContext(any());
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+    }
+
+    @Test
     void aSubmittedUsernameForALockedUserWhoMustPickAProviderDoesNotShowTheChooseAProviderForm() {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
                 new FederatedIdentityModel("google", "google-id", "person@example.test"),

@@ -213,10 +213,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             }
         }
 
-        // The username is typed, not the selected user's: without this the form would be treated as
-        // the stock password step for the user already set.
-        authSession.removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
-        LoginFormsProvider forms = context.form().setUser(null).setAuthContext(null);
+        LoginFormsProvider forms = usernameStepForm(context);
         if (hintedUserProviders != null) {
             forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
         }
@@ -371,7 +368,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (typed != null && mustChooseAProvider(typed, selectLinkedIdentityProvider(
                 linkedAliases(context.getSession(), context.getRealm(), typed), null))) {
             if (enabledUser(context, typed)) {
-                context.challenge(usernameForm(context, formData, CHOOSE_PROVIDER_MESSAGE));
+                context.challenge(usernameForm(usernameStepForm(context), formData, CHOOSE_PROVIDER_MESSAGE));
             }
             return;
         }
@@ -409,12 +406,25 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         if (hintedUserProviders != null) {
             context.form().setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
         }
-        return usernameForm(context, formData, null);
+        return usernameForm(context.form(), formData, null);
     }
 
-    private static Response usernameForm(AuthenticationFlowContext context, MultivaluedMap<String, String> formData,
+    /**
+     * The form for the username step. When the flow has a selected user (a re-authentication) it is
+     * rendered as for a flow with none: left with that user, it would list only their providers, name
+     * them on the page and limit the passkey prompt to their credentials. The username on it is typed,
+     * not the selected user's, so the stock password step note is dropped too.
+     */
+    private static LoginFormsProvider usernameStepForm(AuthenticationFlowContext context) {
+        if (context.getUser() == null) {
+            return context.form();
+        }
+        context.getAuthenticationSession().removeAuthNote(USER_SET_BEFORE_USERNAME_PASSWORD_AUTH);
+        return context.form().setUser(null).setAuthContext(null);
+    }
+
+    private static Response usernameForm(LoginFormsProvider forms, MultivaluedMap<String, String> formData,
             String info) {
-        LoginFormsProvider forms = context.form();
         if (!formData.isEmpty()) {
             forms.setFormData(formData);
         }
