@@ -592,6 +592,42 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
+    void theFormForAHintAboutSomeoneElseRecordsNoErrorAndForcesNoChallengeForALockedUser() {
+        // The checks only decide whether to list the hinted user's providers: the error event and the
+        // forced error challenge of the enabled-user check belong to a sign-in attempt, not to a form
+        // that is shown regardless.
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        realmHasTheListener(true);
+        EventBuilder event = userIsLockedByBruteForce();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(context).challenge(any(Response.class));
+        verify(context, never()).forceChallenge(any());
+        verify(event, never()).error(anyString());
+        verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
+                IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
+    }
+
+    @Test
+    void theFormForAHintAboutSomeoneElseListsTheirProvidersWithoutSideEffectsWhenBruteForceIsOnAndTheyAreNotLocked() {
+        IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
+        realmHasTheListener(true);
+        when(realm.isBruteForceProtected()).thenReturn(true);
+        BruteForceProtector protector = mock(BruteForceProtector.class);
+        when(context.getProtector()).thenReturn(protector);
+        EventBuilder event = failedChecksAreWired();
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
+        verify(context, never()).forceChallenge(any());
+        verify(event, never()).error(anyString());
+    }
+
+    @Test
     void aUsernameForSomeoneElseThanTheSelectedUserShowsTheDifferentUserPage() {
         // The form shown for a hint about someone else, submitted: the selected user cannot be
         // replaced, and the answer is the page the theme gives a log-out button.

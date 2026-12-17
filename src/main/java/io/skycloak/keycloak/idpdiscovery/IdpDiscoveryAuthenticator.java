@@ -205,10 +205,9 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         String hint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM).trim();
 
         UserModel hinted = findHintedUser(context, hint);
-        if (hinted != null && hinted.isEnabled() && listenerEnabled(context.getRealm())) {
+        if (hinted != null && listenerEnabled(context.getRealm()) && canSignIn(context, hinted)) {
             List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
-            if (mustChooseAProvider(hinted, selectLinkedIdentityProvider(linked, null))
-                    && enabledUser(context, hinted)) {
+            if (mustChooseAProvider(hinted, selectLinkedIdentityProvider(linked, null))) {
                 hintedUserProviders = linked;
             }
         }
@@ -244,6 +243,14 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return null;
         }
         return last;
+    }
+
+    /**
+     * The checks of {@code enabledUser} without its error event and forced error challenge, for a form
+     * that is shown whatever the answer.
+     */
+    private static boolean canSignIn(AuthenticationFlowContext context, UserModel user) {
+        return user.isEnabled() && AuthenticatorUtils.getDisabledByBruteForceEventError(context, user) == null;
     }
 
     private static boolean listenerEnabled(RealmModel realm) {
