@@ -109,6 +109,7 @@
                 <artifactId>maven-failsafe-plugin</artifactId>
                 <version>3.2.5</version>
                 <configuration>
+                    <failIfNoTests>true</failIfNoTests>
                     <systemPropertyVariables>
                         <keycloak.version>${keycloak.version}</keycloak.version>
                         <provider.jar>${it.provider.jar}</provider.jar>
