@@ -11,7 +11,7 @@ permissions:
 jobs:
   test:
     name: Build and test
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && 'ubuntu-latest' || 'skycloak-docker' }}
     steps:
       - uses: actions/checkout@v6
 
@@ -29,4 +29,14 @@ jobs:
       # lines - confirmed: this does not compile against 26.2.0. Pinned to
       # 26.8.3 only. See VERSIONING.md.
       - name: Test, package and integration test (Keycloak 26.8.3)
-        run: mvn -B -Dkeycloak.version=26.8.3 verify
+        shell: bash
+        run: |
+          mvn -B -Dkeycloak.version=26.8.3 verify | tee "$RUNNER_TEMP/verify.log"
+
+      - name: Check that every Keycloak integration test logged a pass
+        shell: bash
+        run: |
+          report=target/failsafe-reports/TEST-io.skycloak.keycloak.idpdiscovery.IdpDiscoveryKeycloakIT.xml
+          grep '<testcase ' "$report" | cut -d '"' -f 2 | while read -r method; do
+            grep -Fx "PASS IdpDiscoveryKeycloakIT.$method" "$RUNNER_TEMP/verify.log"
+          done

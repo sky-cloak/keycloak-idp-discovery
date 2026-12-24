@@ -194,7 +194,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * The username form for a {@code login_hint} that names someone other than the user the flow
      * already selected. That user stays selected, and nothing is redirected: the hinted user can be
      * neither selected nor sent to a provider on their behalf. Lists the hinted user's linked
-     * providers the way {@link #tryLoginHint} does when the realm turned that on.
+     * providers when the realm turned that on.
      *
      * <p>The form is rendered as for a flow with no user. Left with the selected user, it would list
      * only that user's providers and name them on the page, and the passkey prompt would be limited
@@ -206,17 +206,14 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         String hint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM).trim();
 
         UserModel hinted = findHintedUser(context, hint);
+        LoginFormsProvider forms = usernameStepForm(context);
         if (hinted != null && listenerEnabled(context.getRealm()) && canSignIn(context, hinted)) {
             List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
             if (mustChooseAProvider(hinted, selectLinkedIdentityProvider(linked, null))) {
-                hintedUserProviders = linked;
+                forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, linked);
             }
         }
 
-        LoginFormsProvider forms = usernameStepForm(context);
-        if (hintedUserProviders != null) {
-            forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
-        }
         MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
         formData.add(AuthenticationManager.FORM_USERNAME, hint);
         context.challenge(forms.setFormData(formData).createLoginUsername());
@@ -380,8 +377,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
-        advance(context, true, linkedIdentityProviderSelection(
-                context.getSession(), context.getRealm(), context.getUser(), null));
+        redirectOrContinue(context, true, null);
     }
 
     /**

@@ -8,8 +8,7 @@ import org.keycloak.models.KeycloakSessionFactory;
 
 /**
  * Event listener that remembers each user's last identity provider. Add {@value #PROVIDER_ID} to a
- * realm's event listeners to turn it on; without it the authenticator never auto-redirects to a
- * remembered provider.
+ * realm's event listeners to turn it on.
  */
 public final class LastProviderEventListenerFactory implements EventListenerProviderFactory {
 

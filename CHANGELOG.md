@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.8.0] - 2026-12-24
+
+**Tests:** Cover the password step for a hinted user with several linked providers and a local
+password alongside provider selection and remembered redirects for users without a local credential.
+
 ## [0.7.0] - 2026-12-16
 
 Rebuilt against Keycloak 26.8.3, with code changes: 26.8.3 keeps the first selected user for the
