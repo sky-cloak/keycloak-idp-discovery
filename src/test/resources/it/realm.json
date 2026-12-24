@@ -60,7 +60,6 @@
       "enabled": true,
       "emailVerified": true,
       "attributes": {"idp-discovery.last-provider": ["idp-two"]},
-      "credentials": [{"type": "password", "value": "${IT_LOCAL_PASSWORD}"}],
       "federatedIdentities": [
         {"identityProvider": "idp-one", "userId": "bob-one", "userName": "bob@example.test"},
         {"identityProvider": "idp-two", "userId": "bob-two", "userName": "bob@example.test"}

@@ -6,10 +6,8 @@ policy in [VERSIONING.md](./VERSIONING.md).
 
 ## [0.8.0] - 2026-12-24
 
-**Changed:** A valid `login_hint` for a user with several linked providers now continues to
-the next step even when the user has no local password or passkey. The authenticator no longer
-asks these users to choose a provider or redirects them to a remembered one. Check that the
-next step offers a sign-in method they can use. Submitting the username form is unchanged.
+**Tests:** Cover the password step for a hinted user with several linked providers and a local
+password alongside provider selection and remembered redirects for users without a local credential.
 
 ## [0.7.0] - 2026-12-16
 

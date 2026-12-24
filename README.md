@@ -35,16 +35,16 @@ This extension does one thing, built for the split case:
 - **Uses a `login_hint` once per authentication session.** A known user passes through the same
   validation as a submitted username, including brute-force checks. An unknown or disabled user
   gets the username form with the hint filled in. A user with several linked providers goes on
-  to the next step even if they have no local password or passkey. Make sure the flow offers a
-  sign-in method they can use. When they submit the username form themselves, a user with several
-  linked providers and no local credential stays on the form to pick a provider.
+  to the next step if they have a local password or passkey. Otherwise they choose a provider
+  on the username form unless the realm remembers one for them.
 - **Keeps the signed-in user during re-authentication.** If a hint names someone else, the
   username form shows the hint and nobody is redirected. The client must sign the first user
   out before the hinted user can finish signing in.
 - **Remembers the last provider (optional).** The `idp-discovery` event listener records the
-  provider on each successful brokered login. This does not affect redirect selection. On the
-  re-authentication form above, the theme also gets the `linkedIdentityProviders` attribute
-  for a hinted user with several linked providers and no local credential. Enable the listener
+  provider on each successful brokered login. A hinted user with several linked providers and
+  no local credential is sent to that provider once if it is still linked. A `prompt=login` retry
+  skips a provider that returned the wrong account. When the user must choose, the theme gets
+  their linked aliases in the `linkedIdentityProviders` form attribute. Enable the listener
   only where revealing those providers to someone who knows the email address is acceptable.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
