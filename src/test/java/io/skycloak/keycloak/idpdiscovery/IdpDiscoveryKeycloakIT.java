@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -85,6 +86,7 @@ class IdpDiscoveryKeycloakIT {
                         "/opt/keycloak/data/import/realm.json")
                 .withEnv("KC_BOOTSTRAP_ADMIN_USERNAME", "admin")
                 .withEnv("KC_BOOTSTRAP_ADMIN_PASSWORD", "admin")
+                .withEnv("IT_LOCAL_PASSWORD", UUID.randomUUID().toString())
                 .withCommand("start-dev", "--import-realm")
                 .withExposedPorts(8080)
                 .waitingFor(Wait.forHttp("/realms/idp-it").forStatusCode(200)
@@ -199,7 +201,7 @@ class IdpDiscoveryKeycloakIT {
 
     @Test
     void aHintedUserWithSeveralProvidersGetsThePasswordStep() {
-        Page page = browser.get(authUrl("choose", "login_hint", "carol@example.test"));
+        Page page = browser.get(authUrl("multiple", "login_hint", "erin@example.test"));
 
         assertEquals(200, page.status());
         assertTrue(page.body().contains("type=\"password\""), "expected the password step");
