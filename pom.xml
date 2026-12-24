@@ -110,6 +110,8 @@
                 <version>3.2.5</version>
                 <configuration>
                     <failIfNoTests>true</failIfNoTests>
+                    <useFile>false</useFile>
+                    <reportFormat>plain</reportFormat>
                     <systemPropertyVariables>
                         <keycloak.version>${keycloak.version}</keycloak.version>
                         <provider.jar>${it.provider.jar}</provider.jar>
