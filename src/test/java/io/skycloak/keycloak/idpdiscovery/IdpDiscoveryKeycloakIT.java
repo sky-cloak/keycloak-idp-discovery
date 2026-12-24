@@ -192,6 +192,14 @@ class IdpDiscoveryKeycloakIT {
     }
 
     @Test
+    void aHintedUserWithARememberedProviderGetsThePasswordStep() {
+        Page page = browser.get(authUrl("remembered-local", "login_hint", "frank@example.test"));
+
+        assertEquals(200, page.status());
+        assertTrue(page.body().contains("type=\"password\""), "expected the password step");
+    }
+
+    @Test
     void aHintedUserWithOneLinkedProviderIsSentToIt() {
         Page redirect = browser.get(authUrl("single", "login_hint", "dave@example.test"));
 

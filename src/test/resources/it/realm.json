@@ -78,6 +78,20 @@
       ]
     },
     {
+      "username": "frank",
+      "email": "frank@example.test",
+      "firstName": "Frank",
+      "lastName": "Remembered",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {"idp-discovery.last-provider": ["idp-two"]},
+      "credentials": [{"type": "password", "value": "${IT_LOCAL_PASSWORD}"}],
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "frank-one", "userName": "frank@example.test"},
+        {"identityProvider": "idp-two", "userId": "frank-two", "userName": "frank@example.test"}
+      ]
+    },
+    {
       "username": "erin",
       "email": "erin@example.test",
       "firstName": "Erin",
