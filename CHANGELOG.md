@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.8.0] - 2026-12-24
+
+**Changed:** A valid `login_hint` for a user with several linked providers now continues to
+the next step even when the user has no local password or passkey. The authenticator no longer
+asks these users to choose a provider or redirects them to a remembered one. Check that the
+next step offers a sign-in method they can use. Submitting the username form is unchanged.
+
 ## [0.7.0] - 2026-12-16
 
 Rebuilt against Keycloak 26.8.3, with code changes: 26.8.3 keeps the first selected user for the

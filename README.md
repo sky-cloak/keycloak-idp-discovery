@@ -32,29 +32,20 @@ This extension does one thing, built for the split case:
   unchanged. Picking one of several linked providers isn't this extension's call to
   make silently, so ambiguous cases are left to the rest of the flow.
 
-- **Treats a `login_hint` on the first request as the submitted username.** The hint goes
-  through the same user validation as the form (brute-force and disabled-user checks included),
-  then the steps above apply, so a known user skips the username page. An unknown or disabled
-  user gets the username form with the hint filled in, and so does a user with several linked
-  providers and no local password or passkey, whether they arrive by hint or submit the form,
-  so they can pick a provider. The hint is tried
-  once per authentication session. When a re-authentication (`prompt=login`, `max_age`) puts
-  the signed-in user on the flow but the hint names someone else, that user is not sent to the
-  signed-in user's provider: the username form is shown with the hint filled in. Keycloak keeps
-  the first selected user for the whole authentication session, so nobody is redirected from it and
-  the hinted user cannot finish there; the client must sign the first user out.
-
-- **Remembers the last provider (optional).** With the `idp-discovery` event listener added to the
-  realm's event listeners, each successful brokered login stores its provider on the user. A hinted
-  user with several linked providers and no local credential is then sent to that provider, if it
-  is still linked, once per authentication session. A `prompt=login` request is not sent back to a
-  provider that last signed someone else in for that user's hint. Without the listener, nothing is
-  stored and nothing changes.
-- **Tells the theme which providers the user has (same opt-in).** When it shows the username form
-  for such a hinted user, it sets the `linkedIdentityProviders` form attribute to their linked
-  aliases, so a theme can show those first. Like the redirect for a user with one linked provider,
-  both features let anyone who knows an email address learn which providers it uses: turn the
-  listener on only where that is acceptable.
+- **Uses a `login_hint` once per authentication session.** A known user passes through the same
+  validation as a submitted username, including brute-force checks. An unknown or disabled user
+  gets the username form with the hint filled in. A user with several linked providers goes on
+  to the next step even if they have no local password or passkey. Make sure the flow offers a
+  sign-in method they can use. When they submit the username form themselves, a user with several
+  linked providers and no local credential stays on the form to pick a provider.
+- **Keeps the signed-in user during re-authentication.** If a hint names someone else, the
+  username form shows the hint and nobody is redirected. The client must sign the first user
+  out before the hinted user can finish signing in.
+- **Remembers the last provider (optional).** The `idp-discovery` event listener records the
+  provider on each successful brokered login. This does not affect redirect selection. On the
+  re-authentication form above, the theme also gets the `linkedIdentityProviders` attribute
+  for a hinted user with several linked providers and no local credential. Enable the listener
+  only where revealing those providers to someone who knows the email address is acceptable.
 
 No domain matching, no email-verification gating, no configuration surface. If it becomes
 necessary later, it can grow one, deliberately kept out of the first version.

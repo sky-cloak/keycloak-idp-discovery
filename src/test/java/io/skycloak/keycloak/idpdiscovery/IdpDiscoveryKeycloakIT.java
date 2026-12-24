@@ -177,16 +177,11 @@ class IdpDiscoveryKeycloakIT {
     }
 
     @Test
-    void aHintedUserWithARememberedProviderIsSentToIt() {
-        Page redirect = browser.get(authUrl("remembered", "login_hint", "bob@example.test"));
+    void aHintedUserWithARememberedProviderGetsThePasswordStep() {
+        Page page = browser.get(authUrl("remembered", "login_hint", "bob@example.test"));
 
-        assertEquals(303, redirect.status());
-        assertTrue(redirect.location().contains("/realms/idp-it/broker/idp-two/login"), redirect.location());
-
-        // The provider's own sign-in is next: the session the redirect belongs to is intact.
-        Page provider = browser.get(redirect.location());
-        assertTrue(provider.status() / 100 == 3, "status " + provider.status());
-        assertTrue(provider.location().startsWith("http://idp.invalid/authorize"), provider.location());
+        assertEquals(200, page.status());
+        assertTrue(page.body().contains("type=\"password\""), "expected the password step");
     }
 
     @Test
@@ -195,16 +190,19 @@ class IdpDiscoveryKeycloakIT {
 
         assertEquals(303, redirect.status());
         assertTrue(redirect.location().contains("/realms/idp-it/broker/idp-one/login"), redirect.location());
+
+        // The provider's own sign-in is next: the session the redirect belongs to is intact.
+        Page provider = browser.get(redirect.location());
+        assertTrue(provider.status() / 100 == 3, "status " + provider.status());
+        assertTrue(provider.location().startsWith("http://idp.invalid/authorize"), provider.location());
     }
 
     @Test
-    void aHintedUserWhoMustPickAProviderGetsTheUsernameFormWithTheHint() {
+    void aHintedUserWithSeveralProvidersGetsThePasswordStep() {
         Page page = browser.get(authUrl("choose", "login_hint", "carol@example.test"));
 
         assertEquals(200, page.status());
-        assertEquals("carol@example.test", page.usernameValue());
-        assertTrue(page.body().contains("idp-one") && page.body().contains("idp-two"),
-                "expected both providers on the form");
+        assertTrue(page.body().contains("type=\"password\""), "expected the password step");
     }
 
     @Test

@@ -213,45 +213,20 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
-    void aHintForAUserWithSeveralLinkedProvidersAndNoLocalCredentialLeavesTheUsernameFormToShow() {
+    void aHintForAUserWithSeveralLinkedProvidersAndNoLocalCredentialGoesOnToTheNextStep() {
         IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
                 new FederatedIdentityModel("google", "google-id", "person@example.test"),
                 new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
         userHasLocalCredentials(false, false);
 
-        assertFalse(authenticator.tryLoginHint(context));
+        assertTrue(authenticator.tryLoginHint(context));
 
-        verifyNoUserWasSelectedOrCleared(authenticator);
-        verify(context, never()).success(any(String.class));
-        verify(context, never()).success();
+        verify(authenticator).validateUser(any(), any());
+        verify(context).success(PasswordCredentialModel.TYPE);
         verify(redirect, never()).accept(any(), anyString());
     }
-
-    @Test
-    void aUserWithSeveralLinkedProvidersAndNoLocalCredentialGetsTheUsernameFormWithTheHintAndNoError() {
-        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint("person@example.test", true,
-                new FederatedIdentityModel("google", "google-id", "person@example.test"),
-                new FederatedIdentityModel("saml", "saml-id", "person@example.test"));
-        userHasLocalCredentials(false, false);
-        noUserSelectedOnTheFlow();
-        LoginFormsProvider form = mock(LoginFormsProvider.class, RETURNS_SELF);
-        Response usernameForm = mock(Response.class);
-        when(form.createLoginUsername()).thenReturn(usernameForm);
-        when(context.form()).thenReturn(form);
-
-        authenticator.authenticate(context);
-
-        verify(context).challenge(usernameForm);
-        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
-        verify(form, never()).setError(anyString(), any(Object[].class));
-        verify(form, never()).setInfo(anyString(), any(Object[].class));
-        verifyNoUserWasSelectedOrCleared(authenticator);
-        verify(context, never()).success(any(String.class));
-        verify(context, never()).success();
-        verify(redirect, never()).accept(any(), anyString());
-    }
-
     /**
+
      * The flow has no selected user, and the user must stay that way: Keycloak 26.8.3 keeps the
      * selected user for the rest of the authentication session, so a user chosen and then not wanted
      * could only be dropped by restarting the flow. These paths decide before selecting.
@@ -618,7 +593,7 @@ class IdpDiscoveryAuthenticatorTest {
     @Test
     void theFormForAHintAboutSomeoneElseListsTheirProvidersWhenTheRealmTurnedThatOn() {
         IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
-        realmHasTheListener(true);
+        realmHasTheListener();
         when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn("github");
         LoginFormsProvider form = usernameFormShown();
 
@@ -635,7 +610,7 @@ class IdpDiscoveryAuthenticatorTest {
         // forced error challenge of the enabled-user check belong to a sign-in attempt, not to a form
         // that is shown regardless.
         IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
-        realmHasTheListener(true);
+        realmHasTheListener();
         EventBuilder event = userIsLockedByBruteForce();
         LoginFormsProvider form = usernameFormShown();
 
@@ -651,7 +626,7 @@ class IdpDiscoveryAuthenticatorTest {
     @Test
     void theFormForAHintAboutSomeoneElseListsTheirProvidersWithoutSideEffectsWhenBruteForceIsOnAndTheyAreNotLocked() {
         IdpDiscoveryAuthenticator authenticator = ssoUserSetAndHintNamesSomeoneElse();
-        realmHasTheListener(true);
+        realmHasTheListener();
         when(realm.isBruteForceProtected()).thenReturn(true);
         BruteForceProtector protector = mock(BruteForceProtector.class);
         when(context.getProtector()).thenReturn(protector);
@@ -818,74 +793,40 @@ class IdpDiscoveryAuthenticatorTest {
                 new FederatedIdentityModel("github", "github-id", "person@example.test"));
         userHasLocalCredentials(false, false);
         when(user.getFirstAttribute(IdpDiscoveryAuthenticator.LAST_PROVIDER_ATTRIBUTE)).thenReturn(lastProvider);
-        realmHasTheListener(true);
+        realmHasTheListener();
         return authenticator;
     }
 
-    private void realmHasTheListener(boolean enabled) {
-        when(realm.getEventsListenersStream()).thenAnswer(call -> enabled
-                ? Stream.of("jboss-logging", LastProviderEventListenerFactory.PROVIDER_ID)
-                : Stream.of("jboss-logging"));
-    }
-
-    private void promptLogin() {
-        when(authSession.getClientNote(OIDCLoginProtocol.PROMPT_PARAM)).thenReturn(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
-    }
-
-    private void wrongAccountCameFrom(String alias) {
-        when(user.getFirstAttribute(IdpDiscoveryAuthenticator.WRONG_ACCOUNT_PROVIDER_ATTRIBUTE)).thenReturn(alias);
+    private void realmHasTheListener() {
+        when(realm.getEventsListenersStream()).thenAnswer(call ->
+                Stream.of("jboss-logging", LastProviderEventListenerFactory.PROVIDER_ID));
     }
 
     @Test
-    void aHintedUserIsSentToTheLinkedProviderTheyLastSignedInWith() {
+    void aHintForAUserWithSeveralProvidersIgnoresTheRememberedProvider() {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
 
         assertTrue(authenticator.tryLoginHint(context));
 
-        verify(redirect).accept(context, "github");
-        verify(authSession).setClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE, "github");
-        // Never selected, so coming back from the provider (an error, a cancel) shows the form
-        // instead of continuing this user to a password step they cannot pass.
-        verifyNoUserWasSelectedOrCleared(authenticator);
-        verify(context, never()).success(any(String.class));
+        verify(authenticator).validateUser(any(), any());
+        verify(context).success(PasswordCredentialModel.TYPE);
+        verify(redirect, never()).accept(any(), anyString());
     }
 
     @Test
-    void aLockedHintedUserIsNotSentToTheRememberedProvider() {
+    void aLockedHintedUserWithARememberedProviderCannotContinue() {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
-        userIsLockedByBruteForce();
+        org.mockito.Mockito.doCallRealMethod().when(authenticator).validateUser(any(), any());
+        noUserSelectedOnTheFlow();
+        EventBuilder event = userIsLockedByBruteForce();
         usernameFormShown();
 
         assertFalse(authenticator.tryLoginHint(context));
 
-        verify(redirect, never()).accept(any(), anyString());
-        verify(authSession, never()).setClientNote(
-                org.mockito.ArgumentMatchers.eq(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE), anyString());
-        verifyNoUserWasSelectedOrCleared(authenticator);
+        verify(event).error(Errors.USER_TEMPORARILY_DISABLED);
+        verify(context, never()).setUser(any());
         verify(context, never()).success(any(String.class));
-    }
-
-    @Test
-    void aRememberedProviderThatIsNoLongerLinkedIsIgnored() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("microsoft");
-
-        assertFalse(authenticator.tryLoginHint(context));
-
         verify(redirect, never()).accept(any(), anyString());
-        verifyNoUserWasSelectedOrCleared(authenticator);
-    }
-
-    @Test
-    void withoutARememberedProviderTheFormListsTheUsersLinkedProviders() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential(null);
-        noUserSelectedOnTheFlow();
-        LoginFormsProvider form = usernameFormShown();
-
-        authenticator.authenticate(context);
-
-        verify(redirect, never()).accept(any(), anyString());
-        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
-        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
     }
 
     @Test
@@ -898,81 +839,5 @@ class IdpDiscoveryAuthenticatorTest {
 
         verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
                 IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
-    }
-
-    @Test
-    void promptLoginDoesNotResendToTheProviderThatReturnedTheWrongAccount() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
-        promptLogin();
-        wrongAccountCameFrom("google");
-        noUserSelectedOnTheFlow();
-        LoginFormsProvider form = usernameFormShown();
-
-        authenticator.authenticate(context);
-
-        verify(redirect, never()).accept(any(), anyString());
-        verify(form).setAttribute(IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE, List.of("google", "github"));
-    }
-
-    @Test
-    void promptLoginStillUsesARememberedProviderThatDidNotReturnTheWrongAccount() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
-        promptLogin();
-        wrongAccountCameFrom("github");
-
-        assertTrue(authenticator.tryLoginHint(context));
-
-        verify(redirect).accept(context, "google");
-    }
-
-    @Test
-    void withoutPromptLoginAWrongAccountMarkDoesNotBlockTheRememberedProvider() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
-        wrongAccountCameFrom("google");
-
-        assertTrue(authenticator.tryLoginHint(context));
-
-        verify(redirect).accept(context, "google");
-    }
-
-    @Test
-    void theRememberedProviderIsTriedOncePerAuthenticationSession() {
-        // Back on this step after the remembered provider (cancelled, failed, wrong account):
-        // the hint was already tried, so the person gets the username form to pick another.
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
-        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
-        when(context.getUser()).thenReturn(null);
-        LoginFormsProvider form = usernameFormShown();
-
-        authenticator.authenticate(context);
-
-        verify(redirect, never()).accept(any(), anyString());
-        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
-    }
-
-    @Test
-    void aRememberedProviderIsNotUsedForAUserWithAPassword() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
-        userHasLocalCredentials(true, false);
-
-        assertTrue(authenticator.tryLoginHint(context));
-
-        verify(redirect, never()).accept(any(), anyString());
-        verify(context).success(PasswordCredentialModel.TYPE);
-    }
-
-    @Test
-    void withoutTheListenerOnTheRealmNothingRememberedIsUsedAndNoListIsShown() {
-        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
-        realmHasTheListener(false);
-        noUserSelectedOnTheFlow();
-        LoginFormsProvider form = usernameFormShown();
-
-        authenticator.authenticate(context);
-
-        verify(redirect, never()).accept(any(), anyString());
-        verify(form, never()).setAttribute(org.mockito.ArgumentMatchers.eq(
-                IdpDiscoveryAuthenticator.LINKED_PROVIDERS_FORM_ATTRIBUTE), any());
-        verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
     }
 }

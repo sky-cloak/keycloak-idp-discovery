@@ -12,8 +12,7 @@ import org.keycloak.protocol.oidc.OIDCLoginProtocol;
 import org.keycloak.sessions.AuthenticationSessionModel;
 
 /**
- * Remembers, on the user, the identity provider of each successful brokered login, which
- * {@link IdpDiscoveryAuthenticator} uses to pick a provider for a hinted user with several.
+ * Remembers the identity provider of each successful brokered login on the user.
  * Runs in the login's own transaction, so a failed login writes nothing.
  */
 final class LastProviderEventListener implements EventListenerProvider {
@@ -54,8 +53,7 @@ final class LastProviderEventListener implements EventListenerProvider {
     /**
      * When this authentication session was sent to the provider as the one remembered for the
      * hinted user, and someone else came back, the provider signed in the wrong account for that
-     * hint. Mark it on the hinted user so a
-     * {@code prompt=login} retry is not sent back to it.
+     * hint. Record the mismatch on the hinted user.
      */
     private void markWrongAccountForHintedUser(RealmModel realm, UserModel signedIn, String provider) {
         AuthenticationSessionModel authSession = session.getContext().getAuthenticationSession();

@@ -69,7 +69,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     /**
      * User attribute holding the alias of a provider that, sent this user's way by a login hint,
-     * signed someone else in. A {@code prompt=login} retry is not sent back to it.
+     * signed someone else in.
      */
     static final String WRONG_ACCOUNT_PROVIDER_ATTRIBUTE = "idp-discovery.wrong-account-provider";
 
@@ -83,9 +83,6 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     static final String LINKED_PROVIDERS_FORM_ATTRIBUTE = "linkedIdentityProviders";
 
     private final BiConsumer<AuthenticationFlowContext, String> idpRedirect;
-
-    /** Set when the hinted user must pick a provider, and listed on the form shown in this request. */
-    private List<String> hintedUserProviders;
 
     public IdpDiscoveryAuthenticator(KeycloakSession session) {
         this(session, IDP_REDIRECTOR::redirectTo);
@@ -138,9 +135,6 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * go on is validated through the same {@code validateUser} as the form, so brute-force and
      * enabled-user checks apply. An unknown or disabled user is detected before the validation runs,
      * so no error is prepared for the form: the flow shows the username form with the hint filled in.
-     * A user who would be left at a password step with nothing to check (see
-     * {@link #mustChooseAProvider}) is not validated or selected: only the {@code enabledUser}
-     * check runs, before any remembered provider is used, and the form is shown if it fails.
      *
      * @return {@code true} when the hint resolved a user and the flow has been advanced
      */
@@ -155,38 +149,13 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return false;
         }
 
-        // Decided on the hinted user before anything is selected: Keycloak keeps the selected
-        // user for the rest of the authentication session, so a user chosen here and then not
-        // wanted could only be dropped by restarting the flow.
-        List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
-        LinkedIdentityProviderSelection selection = selectLinkedIdentityProvider(linked, null);
-        if (mustChooseAProvider(hinted, selection)) {
-            // Both the remembered provider and the provider list are opt-in: a realm turns them on
-            // by adding the event listener. The brute-force and enabled-user checks still apply.
-            if (!listenerEnabled(context.getRealm()) || !enabledUser(context, hinted)) {
-                return false;
-            }
-            String remembered = rememberedProvider(context, hinted, linked);
-            if (remembered != null) {
-                // Tried at most once per authentication session, like the hint itself. Back on this
-                // step (the provider failed or was cancelled) the hint is spent and the person gets
-                // the form to pick another, rather than going on as this user to a password step
-                // they cannot pass.
-                context.getAuthenticationSession().setClientNote(REMEMBERED_REDIRECT_NOTE, remembered);
-                idpRedirect.accept(context, remembered);
-                return true;
-            }
-            hintedUserProviders = linked;
-            return false;
-        }
-
         MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
         formData.add(AuthenticationManager.FORM_USERNAME, loginHint);
         if (!validateUser(context, formData)) {
             return false;
         }
 
-        advance(context, true, selection);
+        redirectOrContinue(context, true, null);
         return true;
     }
 
@@ -194,7 +163,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
      * The username form for a {@code login_hint} that names someone other than the user the flow
      * already selected. That user stays selected, and nothing is redirected: the hinted user can be
      * neither selected nor sent to a provider on their behalf. Lists the hinted user's linked
-     * providers the way {@link #tryLoginHint} does when the realm turned that on.
+     * providers when the realm turned that on.
      *
      * <p>The form is rendered as for a flow with no user. Left with the selected user, it would list
      * only that user's providers and name them on the page, and the passkey prompt would be limited
@@ -206,41 +175,17 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         String hint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM).trim();
 
         UserModel hinted = findHintedUser(context, hint);
+        LoginFormsProvider forms = usernameStepForm(context);
         if (hinted != null && listenerEnabled(context.getRealm()) && canSignIn(context, hinted)) {
             List<String> linked = linkedAliases(context.getSession(), context.getRealm(), hinted);
             if (mustChooseAProvider(hinted, selectLinkedIdentityProvider(linked, null))) {
-                hintedUserProviders = linked;
+                forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, linked);
             }
         }
 
-        LoginFormsProvider forms = usernameStepForm(context);
-        if (hintedUserProviders != null) {
-            forms.setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
-        }
         MultivaluedMap<String, String> formData = new MultivaluedHashMap<>();
         formData.add(AuthenticationManager.FORM_USERNAME, hint);
         context.challenge(forms.setFormData(formData).createLoginUsername());
-    }
-
-    /**
-     * The linked provider the hinted user last signed in with, if it is still linked. Not offered on a
-     * {@code prompt=login} request when that provider is the one that last signed someone else in
-     * for this user's hint: a client that got the wrong account retries with {@code prompt=login},
-     * and sending it back would return the same wrong account.
-     */
-    private static String rememberedProvider(AuthenticationFlowContext context, UserModel user,
-            List<String> linked) {
-        String last = user.getFirstAttribute(LAST_PROVIDER_ATTRIBUTE);
-        if (last == null || !linked.contains(last)) {
-            return null;
-        }
-        String prompt = context.getAuthenticationSession().getClientNote(OIDCLoginProtocol.PROMPT_PARAM);
-        boolean promptLogin = prompt != null
-                && List.of(prompt.trim().split("\\s+")).contains(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
-        if (promptLogin && last.equals(user.getFirstAttribute(WRONG_ACCOUNT_PROVIDER_ATTRIBUTE))) {
-            return null;
-        }
-        return last;
     }
 
     /**
@@ -380,8 +325,7 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
             return;
         }
 
-        advance(context, true, linkedIdentityProviderSelection(
-                context.getSession(), context.getRealm(), context.getUser(), null));
+        redirectOrContinue(context, true, null);
     }
 
     /**
@@ -403,9 +347,6 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
 
     @Override
     protected Response challenge(AuthenticationFlowContext context, MultivaluedMap<String, String> formData) {
-        if (hintedUserProviders != null) {
-            context.form().setAttribute(LINKED_PROVIDERS_FORM_ATTRIBUTE, hintedUserProviders);
-        }
         return usernameForm(context.form(), formData, null);
     }
 
