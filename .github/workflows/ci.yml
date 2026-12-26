@@ -13,10 +13,10 @@ jobs:
     name: Build and test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "21"
@@ -30,3 +30,15 @@ jobs:
       # 26.8.3 only. See VERSIONING.md.
       - name: Test, package and integration test (Keycloak 26.8.3)
         run: mvn -B -Dkeycloak.version=26.8.3 verify
+
+      # The image is never run: build it from the packaged JAR, check its user,
+      # and copy the JAR back out of it, as a consumer takes it.
+      - name: Check the OCI image
+        run: |
+          docker build -t idp-discovery:ci .
+          test "$(docker image inspect -f '{{.Config.User}}' idp-discovery:ci)" = "65532:65532"
+          container=$(docker create idp-discovery:ci unused)
+          docker cp "$container:/jars" "$RUNNER_TEMP/jars"
+          docker rm "$container"
+          ls "$RUNNER_TEMP"/jars/keycloak-idp-discovery*.jar
+          echo "PASS Check the OCI image"
