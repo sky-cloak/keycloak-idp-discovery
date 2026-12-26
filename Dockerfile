@@ -6,3 +6,4 @@
 # from for its artifact layer.
 FROM scratch
 COPY target/keycloak-idp-discovery*.jar /jars/
+USER 65532:65532
