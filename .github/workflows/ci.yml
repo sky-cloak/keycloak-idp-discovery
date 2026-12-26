@@ -41,3 +41,4 @@ jobs:
           docker cp "$container:/jars" "$RUNNER_TEMP/jars"
           docker rm "$container"
           ls "$RUNNER_TEMP"/jars/keycloak-idp-discovery*.jar
+          echo "PASS Check the OCI image"
