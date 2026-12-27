@@ -48,8 +48,9 @@ This extension does one thing, built for the split case:
   realm's event listeners, each successful brokered login stores its provider on the user. A hinted
   user with several linked providers and no local credential is then sent to that provider, if it
   is still linked, once per authentication session. A `prompt=login` request is not sent back to a
-  provider that last signed someone else in for that user's hint. Without the listener, nothing is
-  stored and nothing changes.
+  provider that last signed someone else in for that user's hint; a person who came back from it
+  and submitted another user's name on the form does not count as that. Without the listener,
+  nothing is stored and nothing changes.
 - **Tells the theme which providers the user has (same opt-in).** When it shows the username form
   for such a hinted user, it sets the `linkedIdentityProviders` form attribute to their linked
   aliases, so a theme can show those first. Like the redirect for a user with one linked provider,

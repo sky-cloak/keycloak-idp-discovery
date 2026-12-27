@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to the versioning
 policy in [VERSIONING.md](./VERSIONING.md).
 
+## [0.7.1] - 2026-12-27
+
+- **Wrong account:** a person who comes back from the remembered provider (cancelled, failed) and
+  submits a username for someone other than the hinted user no longer leaves a wrong-account mark
+  (`idp-discovery.wrong-account-provider`) on the hinted user when they then sign in through that
+  same provider. They chose the account, so the provider did not return a wrong one for the hint;
+  before, a later `prompt=login` request for the hinted user was kept away from their remembered
+  provider until their next brokered login. A username for the hinted user, or the provider picked
+  on the form without one, is handled as before. Found in review of 0.6.0.
+
 ## [0.7.0] - 2026-12-16
 
 Rebuilt against Keycloak 26.8.3, with code changes: 26.8.3 keeps the first selected user for the
