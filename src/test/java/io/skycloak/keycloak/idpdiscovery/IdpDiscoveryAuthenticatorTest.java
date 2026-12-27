@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -27,6 +28,7 @@ import jakarta.ws.rs.core.Response;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticator;
 import org.keycloak.authentication.authenticators.broker.util.PostBrokerLoginConstants;
@@ -829,7 +831,19 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     private void promptLogin() {
-        when(authSession.getClientNote(OIDCLoginProtocol.PROMPT_PARAM)).thenReturn(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
+        prompt(OIDCLoginProtocol.PROMPT_VALUE_LOGIN);
+    }
+
+    /** {@code value}: the request's {@code prompt} parameter, a space-separated list. */
+    private void prompt(String value) {
+        when(authSession.getClientNote(OIDCLoginProtocol.PROMPT_PARAM)).thenReturn(value);
+    }
+
+    /** The remembered provider was tried and the person is back on the username step. */
+    private void backFromTheRememberedProvider(String alias) {
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.LOGIN_HINT_TRIED_NOTE)).thenReturn("true");
+        when(authSession.getClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE)).thenReturn(alias);
+        when(user.getId()).thenReturn("hinted-user");
     }
 
     private void wrongAccountCameFrom(String alias) {
@@ -926,6 +940,30 @@ class IdpDiscoveryAuthenticatorTest {
     }
 
     @Test
+    void aPromptListThatIncludesLoginDoesNotResendToTheProviderThatReturnedTheWrongAccount() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        prompt("consent login");
+        wrongAccountCameFrom("google");
+        noUserSelectedOnTheFlow();
+        usernameFormShown();
+
+        authenticator.authenticate(context);
+
+        verify(redirect, never()).accept(any(), anyString());
+    }
+
+    @Test
+    void aPromptWithoutLoginDoesNotBlockTheRememberedProvider() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
+        prompt("consent");
+        wrongAccountCameFrom("google");
+
+        assertTrue(authenticator.tryLoginHint(context));
+
+        verify(redirect).accept(context, "google");
+    }
+
+    @Test
     void withoutPromptLoginAWrongAccountMarkDoesNotBlockTheRememberedProvider() {
         IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("google");
         wrongAccountCameFrom("google");
@@ -948,6 +986,55 @@ class IdpDiscoveryAuthenticatorTest {
 
         verify(redirect, never()).accept(any(), anyString());
         verify(form).setFormData(argThat(data -> List.of("person@example.test").equals(data.get("username"))));
+    }
+
+    @Test
+    void aUsernameForSomeoneElseTypedAfterTheRememberedProviderEndsThatRedirect() {
+        // Back from the remembered provider, the person types another account that has that same
+        // provider as its only one: signing in there is their choice, not a wrong account.
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        backFromTheRememberedProvider("github");
+        UserModel other = mock(UserModel.class);
+        when(other.getId()).thenReturn("other-user");
+        when(users.getFederatedIdentitiesStream(realm, other)).thenAnswer(
+                call -> Stream.of(new FederatedIdentityModel("github", "other-github-id", "other@example.test")));
+        submitUsername("other@example.test");
+        when(users.getUserByEmail(realm, "other@example.test")).thenReturn(other);
+        // Nobody is selected until the typed username is validated.
+        when(context.getUser()).thenReturn(null, other);
+
+        authenticator.action(context);
+
+        InOrder order = inOrder(authSession, redirect);
+        order.verify(authSession).removeClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE);
+        order.verify(redirect).accept(context, "github");
+    }
+
+    @Test
+    void aUsernameForTheHintedUserTypedAfterTheRememberedProviderKeepsThatRedirect() {
+        IdpDiscoveryAuthenticator authenticator = hintForUserWithGoogleAndGithubAndNoCredential("github");
+        backFromTheRememberedProvider("github");
+        noUserSelectedOnTheFlow();
+        submitUsername("person@example.test");
+        LoginFormsProvider form = usernameFormShown();
+
+        authenticator.action(context);
+
+        verify(form).setInfo(IdpDiscoveryAuthenticator.CHOOSE_PROVIDER_MESSAGE);
+        verify(authSession, never()).removeClientNote(IdpDiscoveryAuthenticator.REMEMBERED_REDIRECT_NOTE);
+    }
+
+    @Test
+    void aTypedUsernameLeavesASessionThatWasNeverSentToARememberedProviderAlone() {
+        IdpDiscoveryAuthenticator authenticator = authenticatorWithHint(null, true,
+                new FederatedIdentityModel("google", "external-id", "person@example.test"));
+        userHasLocalCredentials(false, false);
+        submitUsername("person@example.test");
+
+        authenticator.action(context);
+
+        verify(redirect).accept(context, "google");
+        verify(authSession, never()).removeClientNote(anyString());
     }
 
     @Test

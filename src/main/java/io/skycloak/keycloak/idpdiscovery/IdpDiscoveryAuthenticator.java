@@ -76,6 +76,8 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
     /**
      * Client note naming the provider this authentication session was sent to as the remembered
      * one. Only such a session can mark a wrong account (see {@link LastProviderEventListener}).
+     * Removed when a username for someone other than the hinted user is then submitted on this step
+     * (see {@link #endRememberedRedirectForAnotherUser}).
      */
     static final String REMEMBERED_REDIRECT_NOTE = "idp-discovery.remembered-redirect";
 
@@ -365,6 +367,9 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
                     Response.Status.BAD_REQUEST, Messages.DIFFERENT_USER_AUTHENTICATED, selected.getUsername()));
             return;
         }
+        if (typed != null) {
+            endRememberedRedirectForAnotherUser(context, typed);
+        }
         if (typed != null && mustChooseAProvider(typed, selectLinkedIdentityProvider(
                 linkedAliases(context.getSession(), context.getRealm(), typed), null))) {
             if (enabledUser(context, typed)) {
@@ -398,6 +403,27 @@ public final class IdpDiscoveryAuthenticator extends UsernamePasswordForm {
         } catch (ModelDuplicateException e) {
             // Left to validateUser, which answers it the stock way.
             return null;
+        }
+    }
+
+    /**
+     * Back on this step after the remembered provider (cancelled, failed), a typed username that
+     * names someone other than the hinted user ends that redirect: the person chose the account, so
+     * a sign-in from here, through the same provider included, is not a wrong account for the hint.
+     * A username for the hinted user keeps it.
+     */
+    private static void endRememberedRedirectForAnotherUser(AuthenticationFlowContext context,
+            UserModel typed) {
+        AuthenticationSessionModel authSession = context.getAuthenticationSession();
+        if (authSession.getClientNote(REMEMBERED_REDIRECT_NOTE) == null) {
+            return;
+        }
+        String loginHint = authSession.getClientNote(OIDCLoginProtocol.LOGIN_HINT_PARAM);
+        UserModel hinted = loginHint == null || loginHint.isBlank()
+                ? null
+                : findHintedUser(context, loginHint.trim());
+        if (hinted == null || !Objects.equals(hinted.getId(), typed.getId())) {
+            authSession.removeClientNote(REMEMBERED_REDIRECT_NOTE);
         }
     }
 
