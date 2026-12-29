@@ -3,6 +3,7 @@ package io.skycloak.keycloak.idpdiscovery;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -40,7 +41,9 @@ import org.testcontainers.utility.MountableFile;
  * version and the jar come from the {@code keycloak.version} and {@code provider.jar} system
  * properties, which the build sets; there is no default to fall out of step with the pom. The realm is
  * {@code it/realm.json}: a split flow (cookie, then this authenticator and a password step), two
- * providers, and four users (alice has a password; bob, carol and dave have only linked providers).
+ * providers, and six users: alice has a password and no linked provider; bob and carol have both
+ * providers and dave has one, none of them with a password; erin and frank have a password and both
+ * providers. bob and frank have a remembered provider.
  * Forgot password is on, with a mail sink behind it, so the reset flow can run to its end.
  */
 class IdpDiscoveryKeycloakIT {
@@ -187,6 +190,24 @@ class IdpDiscoveryKeycloakIT {
         Page provider = browser.get(redirect.location());
         assertTrue(provider.status() / 100 == 3, "status " + provider.status());
         assertTrue(provider.location().startsWith("http://idp.invalid/authorize"), provider.location());
+    }
+
+    @Test
+    void aHintedUserWithARememberedProviderGetsThePasswordStep() {
+        Page page = browser.get(authUrl("remembered-password", "login_hint", "frank@example.test"));
+
+        assertEquals(200, page.status());
+        assertNull(page.location());
+        assertTrue(page.body().contains("type=\"password\""), "expected the password step");
+    }
+
+    @Test
+    void aHintedUserWithSeveralProvidersGetsThePasswordStep() {
+        Page page = browser.get(authUrl("several-password", "login_hint", "erin@example.test"));
+
+        assertEquals(200, page.status());
+        assertNull(page.location());
+        assertTrue(page.body().contains("type=\"password\""), "expected the password step");
     }
 
     @Test

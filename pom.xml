@@ -32,6 +32,7 @@
 
         <jakarta.ws.rs.version>3.1.0</jakarta.ws.rs.version>
         <junit.version>5.10.2</junit.version>
+        <junit.platform.version>1.10.2</junit.platform.version>
         <mockito.version>5.11.0</mockito.version>
         <testcontainers.version>2.0.5</testcontainers.version>
 
@@ -77,6 +78,13 @@
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
             <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- TestResultLogger is a launcher listener; its test runs sample classes through the launcher. -->
+        <dependency>
+            <groupId>org.junit.platform</groupId>
+            <artifactId>junit-platform-launcher</artifactId>
+            <version>${junit.platform.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

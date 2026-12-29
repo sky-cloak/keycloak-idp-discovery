@@ -87,6 +87,33 @@
       "federatedIdentities": [
         {"identityProvider": "idp-one", "userId": "dave-one", "userName": "dave@example.test"}
       ]
+    },
+    {
+      "username": "erin",
+      "email": "erin@example.test",
+      "firstName": "Erin",
+      "lastName": "Several",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{"type": "password", "value": "erin-pw", "temporary": false}],
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "erin-one", "userName": "erin@example.test"},
+        {"identityProvider": "idp-two", "userId": "erin-two", "userName": "erin@example.test"}
+      ]
+    },
+    {
+      "username": "frank",
+      "email": "frank@example.test",
+      "firstName": "Frank",
+      "lastName": "Both",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {"idp-discovery.last-provider": ["idp-two"]},
+      "credentials": [{"type": "password", "value": "frank-pw", "temporary": false}],
+      "federatedIdentities": [
+        {"identityProvider": "idp-one", "userId": "frank-one", "userName": "frank@example.test"},
+        {"identityProvider": "idp-two", "userId": "frank-two", "userName": "frank@example.test"}
+      ]
     }
   ],
   "authenticationFlows": [
